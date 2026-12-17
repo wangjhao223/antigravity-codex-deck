@@ -1401,3 +1401,22 @@ test('codex-app-server: requestUserInput, elicitation, and agentMessage question
   const aq = normMsg.events.find((e) => e.type === 'agent_questions');
   assert.deepEqual(aq.questions, [{ title: '下一步', options: ['方案 A', '方案 B'] }]);
 });
+
+test('codex-app-server: _buildTurnInput maps localImage and mention attachments cleanly', () => {
+  const adapter = new CodexAppServerAdapter({ binPath: '/fake/codex' });
+  const input = adapter._buildTurnInput({
+    prompt: '看看这个图和配置',
+    attachments: [
+      { path: '/tmp/shot.png', name: 'shot.png', isImage: true },
+      { path: '/tmp/config.toml', name: 'config.toml', isImage: false },
+    ],
+  });
+  assert.equal(input[0].type, 'localImage');
+  assert.equal(input[0].path, '/tmp/shot.png');
+  assert.equal(input[1].type, 'mention');
+  assert.equal(input[1].name, 'config.toml');
+  assert.equal(input[1].path, '/tmp/config.toml');
+  assert.equal(input[2].type, 'text');
+  assert.match(input[2].text, /看看这个图和配置/);
+  assert.match(input[2].text, /config\.toml: \/tmp\/config\.toml/);
+});

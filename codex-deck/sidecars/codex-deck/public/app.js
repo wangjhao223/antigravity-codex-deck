@@ -45,6 +45,9 @@ let slashMenu = {
 };
 
 const BUILTIN_SLASH_COMMANDS = [
+  { name: 'btw', usage: '/btw <问题>', desc: '在侧边聊天快速追问（继承当前上下文，不污染主对话）', group: '内置命令', acceptsArgs: true },
+  { name: 'side', usage: '/side [问题]', desc: '打开右侧「侧边聊天」面板并可选发送问题', group: '内置命令', acceptsArgs: true },
+  { name: 'attach', usage: '/attach', desc: '选择本地文件或图片导入到当前对话', group: '内置命令', acceptsArgs: false },
   { name: 'new', usage: '/new', desc: '新建一个空白对话', group: '内置命令', acceptsArgs: false },
   { name: 'compact', usage: '/compact', desc: '压缩当前对话上下文（Codex 原生）', group: '内置命令', acceptsArgs: false },
   { name: 'review', usage: '/review [说明]', desc: '对当前仓库发起 Codex 代码审查', group: '内置命令', acceptsArgs: true },
@@ -236,6 +239,17 @@ async function tryExecuteSlashCommand(rawInput) {
   };
 
   switch (cmd) {
+    case 'btw':
+    case 'side':
+      clearInput();
+      openSideChatTab(args);
+      return true;
+
+    case 'attach':
+      clearInput();
+      void handlePickAttachments();
+      return true;
+
     case 'new':
     case 'clear':
       clearInput();
@@ -655,6 +669,339 @@ const lastSig = {
 
 const renderedTurnsMeta = new Map(); // turnId -> signature
 const userInputDrafts = new Map(); // approvalId -> { answers: Record<string, { selected: string, custom: string }>, form: Record<string, any> }
+let sideChatDraftText = '';
+let mentionMenu = {
+  open: false,
+  query: '',
+  startIdx: -1,
+  items: [],
+  selectedIndex: 0,
+  searchTimer: null,
+  reqId: 0,
+};
+
+function getSideChatKey(state) {
+  return state.activeThreadId || '__draft__';
+}
+
+function getActiveSideChat(state) {
+  const key = getSideChatKey(state);
+  return state.sideChatsByThread.get(key) || {
+    threadId: key,
+    sideProviderThreadId: null,
+    forkedFromProviderThreadId: null,
+    status: 'idle',
+    turns: [],
+  };
+}
+
+function formatFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function addComposerAttachments(files = []) {
+  if (!Array.isArray(files) || files.length === 0) return;
+  const state = store.getState();
+  const existing = new Set(state.composerAttachments.map((f) => f.path));
+  let added = 0;
+  for (const f of files) {
+    if (!f || !f.path || existing.has(f.path)) continue;
+    existing.add(f.path);
+    state.composerAttachments = [
+      ...state.composerAttachments,
+      {
+        path: f.path,
+        name: f.name || f.path.split(/[\\/]/).pop() || 'file',
+        isImage: Boolean(f.isImage),
+        size: Number(f.size || 0),
+      },
+    ];
+    added += 1;
+  }
+  if (added > 0) {
+    renderComposerAttachments(state);
+    store.notify(true);
+  }
+}
+
+function removeComposerAttachment(path) {
+  const state = store.getState();
+  state.composerAttachments = state.composerAttachments.filter((f) => f.path !== path);
+  renderComposerAttachments(state);
+  store.notify(true);
+}
+
+function renderComposerAttachments(state) {
+  if (!els?.composerAttachments) return;
+  const list = state.composerAttachments || [];
+  if (list.length === 0) {
+    els.composerAttachments.classList.add('hidden');
+    els.composerAttachments.innerHTML = '';
+    return;
+  }
+  els.composerAttachments.classList.remove('hidden');
+  els.composerAttachments.innerHTML = list.map((att) => `
+    <span class="attachment-chip ${att.isImage ? 'is-image' : ''}" title="${escapeHtml(att.path)}">
+      <span class="attachment-chip-icon">${att.isImage ? ICONS.image : ICONS.file}</span>
+      <span class="attachment-chip-name">${escapeHtml(att.name)}</span>
+      ${att.size ? `<span class="attachment-chip-size">${escapeHtml(formatFileSize(att.size))}</span>` : ''}
+      <button type="button" class="attachment-chip-remove" data-action="remove-attachment" data-path="${escapeHtml(att.path)}" title="移除附件" aria-label="移除附件">×</button>
+    </span>
+  `).join('');
+}
+
+async function handlePickAttachments() {
+  const state = store.getState();
+  const initialPath = getActiveThread(state)?.cwd || getActiveProject(state)?.rootPath || '';
+  try {
+    const res = await api.pickFiles(initialPath);
+    if (res?.supported === false) {
+      els.composerFileInput?.click();
+      return;
+    }
+    if (res?.cancelled) return;
+    if (Array.isArray(res?.files) && res.files.length > 0) {
+      addComposerAttachments(res.files);
+      showToast(`已导入 ${res.files.length} 个文件`, 'success');
+    } else if (res?.error) {
+      showToast(res.error, 'error');
+      els.composerFileInput?.click();
+    }
+  } catch {
+    els.composerFileInput?.click();
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error(`读取文件失败: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleBrowserFilesUpload(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+  const uploaded = [];
+  for (const file of files) {
+    try {
+      const base64 = await readFileAsBase64(file);
+      const saved = await api.uploadFile({
+        name: file.name || `pasted-${Date.now()}.png`,
+        base64,
+        mimeType: file.type || '',
+      });
+      if (saved?.path) {
+        uploaded.push(saved);
+      }
+    } catch (err) {
+      showToast(err?.message || `导入 ${file.name} 失败`, 'error');
+    }
+  }
+  if (uploaded.length > 0) {
+    addComposerAttachments(uploaded);
+    showToast(`已导入 ${uploaded.length} 个文件`, 'success');
+  }
+}
+
+function closeMentionMenu() {
+  if (!mentionMenu.open && !els?.mentionMenu) return;
+  if (mentionMenu.searchTimer) {
+    clearTimeout(mentionMenu.searchTimer);
+    mentionMenu.searchTimer = null;
+  }
+  mentionMenu.open = false;
+  mentionMenu.query = '';
+  mentionMenu.startIdx = -1;
+  mentionMenu.items = [];
+  mentionMenu.selectedIndex = 0;
+  if (els?.mentionMenu) {
+    els.mentionMenu.classList.add('hidden');
+    els.mentionMenu.innerHTML = '';
+  }
+}
+
+function renderMentionMenu() {
+  if (!els?.mentionMenu) return;
+  if (!mentionMenu.open || mentionMenu.items.length === 0) {
+    els.mentionMenu.classList.add('hidden');
+    els.mentionMenu.innerHTML = '';
+    return;
+  }
+  els.mentionMenu.classList.remove('hidden');
+  els.mentionMenu.innerHTML = `
+    <div class="slash-group-label">工作区文件引用（@）</div>
+    ${mentionMenu.items.map((item, idx) => `
+      <button
+        type="button"
+        role="option"
+        aria-selected="${idx === mentionMenu.selectedIndex ? 'true' : 'false'}"
+        class="slash-item ${idx === mentionMenu.selectedIndex ? 'is-selected' : ''}"
+        data-action="pick-mention-item"
+        data-mention-index="${idx}"
+      >
+        <div class="slash-item-main">
+          <span class="slash-item-name">${escapeHtml(item.name)}</span>
+          <span class="slash-item-desc">${escapeHtml(item.relPath || item.path)}</span>
+        </div>
+      </button>
+    `).join('')}
+  `;
+}
+
+function applyMentionSelection(item) {
+  if (!item || !els?.composerInput) return;
+  const val = els.composerInput.value;
+  const caret = els.composerInput.selectionStart ?? val.length;
+  if (mentionMenu.startIdx >= 0 && mentionMenu.startIdx <= caret) {
+    const before = val.slice(0, mentionMenu.startIdx);
+    const after = val.slice(caret);
+    els.composerInput.value = `${before}${after}`.replace(/^\s+/, '');
+    autoResizeTextarea();
+  }
+  addComposerAttachments([item]);
+  closeMentionMenu();
+  els.composerInput.focus();
+}
+
+function updateMentionMenuFromInput() {
+  if (!els?.composerInput) return;
+  const val = els.composerInput.value;
+  const caret = els.composerInput.selectionStart ?? val.length;
+  const beforeCaret = val.slice(0, caret);
+  const match = beforeCaret.match(/(^|\s)@([^\s@]*)$/);
+  if (!match) {
+    closeMentionMenu();
+    return;
+  }
+  const query = match[2] || '';
+  const startIdx = beforeCaret.length - query.length - 1;
+  const state = store.getState();
+  const root = getActiveThread(state)?.cwd || getActiveProject(state)?.rootPath || '';
+  if (!root) {
+    closeMentionMenu();
+    return;
+  }
+  mentionMenu.query = query;
+  mentionMenu.startIdx = startIdx;
+  if (mentionMenu.searchTimer) clearTimeout(mentionMenu.searchTimer);
+  const reqId = ++mentionMenu.reqId;
+  mentionMenu.searchTimer = setTimeout(async () => {
+    try {
+      const res = await api.searchFiles(root, query);
+      if (reqId !== mentionMenu.reqId) return;
+      const items = Array.isArray(res?.files) ? res.files.slice(0, 12) : [];
+      mentionMenu.items = items;
+      mentionMenu.selectedIndex = 0;
+      mentionMenu.open = items.length > 0;
+      renderMentionMenu();
+    } catch {
+      if (reqId === mentionMenu.reqId) closeMentionMenu();
+    }
+  }, 110);
+}
+
+async function loadSideChat(threadId) {
+  const key = threadId || '__draft__';
+  try {
+    const data = await api.getSideChat(key);
+    if (data?.threadId) {
+      store.getState().sideChatsByThread.set(data.threadId, data);
+      store.notify(true);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function openSideChatTab(initialQuestion = '') {
+  const state = store.getState();
+  state.rightPanelUserToggled = true;
+  state.rightPanelOpen = true;
+  state.rightPanelTab = 'side';
+  store.notify(true);
+  void loadSideChat(state.activeThreadId);
+  if (initialQuestion && initialQuestion.trim()) {
+    void handleSendSideChat(initialQuestion.trim());
+  } else {
+    requestAnimationFrame(() => {
+      els.diffDrawer?.querySelector('#side-chat-input')?.focus();
+    });
+  }
+}
+
+async function handleSendSideChat(overrideText = '') {
+  const state = store.getState();
+  const inputEl = els.diffDrawer?.querySelector('#side-chat-input');
+  const prompt = (overrideText || sideChatDraftText || inputEl?.value || '').trim();
+  if (!prompt) return;
+  if (!state.codex?.available || state.codex?.needsLogin) {
+    showToast('Codex CLI 尚未就绪', 'error');
+    return;
+  }
+  const key = getSideChatKey(state);
+  const activeProject = getActiveProject(state);
+  const activeThread = getActiveThread(state);
+
+  sideChatDraftText = '';
+  if (inputEl instanceof HTMLTextAreaElement) {
+    inputEl.value = '';
+  }
+
+  try {
+    const res = await api.startSideChatTurn(key, {
+      prompt,
+      cwd: activeThread?.cwd || activeProject?.rootPath || '',
+      model: activeThread?.model || state.draft.model || 'default',
+      reasoningEffort: activeThread?.reasoningEffort || state.draft.reasoningEffort || '',
+    });
+    if (res?.sideChat) {
+      state.sideChatsByThread.set(res.sideChat.threadId, res.sideChat);
+      store.notify(true);
+    }
+  } catch (err) {
+    sideChatDraftText = prompt;
+    if (inputEl instanceof HTMLTextAreaElement) {
+      inputEl.value = prompt;
+    }
+    showToast(err?.message || '侧边聊天发送失败', 'error');
+  }
+}
+
+async function handleAbortSideChat() {
+  const key = getSideChatKey(store.getState());
+  try {
+    await api.abortSideChatTurn(key);
+    showToast('已请求中止侧边聊天');
+  } catch (err) {
+    showToast(err?.message || '中止侧边聊天失败', 'error');
+  }
+}
+
+async function handleResetSideChat() {
+  const state = store.getState();
+  const key = getSideChatKey(state);
+  try {
+    const fresh = await api.resetSideChat(key);
+    if (fresh?.threadId) {
+      state.sideChatsByThread.set(fresh.threadId, fresh);
+      store.notify(true);
+    }
+    showToast('已重置侧边聊天（下次提问将重新继承当前主对话上下文）');
+  } catch (err) {
+    showToast(err?.message || '重置侧边聊天失败', 'error');
+  }
+}
 
 function getActivePendingUserInput(state) {
   const pending = getActivePendingApprovals(state);
@@ -706,6 +1053,10 @@ const ICONS = {
   panelRight: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>',
   branch: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="3.75" r="1.5"/><circle cx="5" cy="12.25" r="1.5"/><circle cx="11" cy="6.25" r="1.5"/><path d="M5 5.25v5.5M11 7.75c0 2-1.5 2.75-6 2.75"/></svg>',
   agents: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4" r="2"/><circle cx="3.75" cy="11.5" r="1.75"/><circle cx="12.25" cy="11.5" r="1.75"/><path d="M6.8 5.6L4.7 9.9M9.2 5.6l2.1 4.3M5.5 11.5h5"/></svg>',
+  paperclip: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.7 5.2L6.8 10.1a2 2 0 1 1-2.8-2.8l5.6-5.6a3.2 3.2 0 1 1 4.5 4.5l-5.8 5.8a4.4 4.4 0 0 1-6.2-6.2l5-5"/></svg>',
+  file: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.25h5l3 3v8.5A1.25 1.25 0 0 1 10.75 15h-6.5A1.25 1.25 0 0 1 3 13.75v-10.25A1.25 1.25 0 0 1 4.25 2.25z"/><path d="M9 2.25v3h3"/></svg>',
+  image: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="10" rx="1.5"/><circle cx="5.75" cy="6.5" r="1"/><path d="M2.5 11l3.2-3 2.3 2 2.2-2.2 3.3 3.2"/></svg>',
+  sideChat: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.75A1.5 1.5 0 0 1 4 2.25h8a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H7.25L4 13.5v-2.75H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
 };
 
 function mountShell() {
@@ -721,10 +1072,13 @@ function mountShell() {
       <button id="scroll-bottom-btn" type="button" class="btn scroll-bottom-btn hidden">↓ 回到底部</button>
       <div id="sticky-approval-dock" class="sticky-approval-dock hidden"></div>
       <section id="composer-panel" class="composer-panel">
-        <div class="composer-card">
+        <div class="composer-card" id="composer-card">
           <div id="slash-menu" class="slash-menu hidden" role="listbox" aria-label="斜杠命令"></div>
+          <div id="mention-menu" class="slash-menu hidden" role="listbox" aria-label="工作区文件引用"></div>
+          <div id="composer-attachments" class="composer-attachments hidden"></div>
+          <input id="composer-file-input" type="file" multiple class="hidden">
           <div class="composer-input-wrap">
-            <textarea id="composer-input" class="composer-textarea" rows="1" placeholder="向 Codex 发送指令或输入 / 使用命令（Enter 发送，Shift+Enter 换行）..."></textarea>
+            <textarea id="composer-input" class="composer-textarea" rows="1" placeholder="向 Codex 发送指令，输入 / 用命令，@ 引用文件，或粘贴/拖入文件..."></textarea>
           </div>
           <div class="composer-footer">
             <div id="composer-controls" class="composer-controls"></div>
@@ -747,7 +1101,11 @@ function mountShell() {
     chatContent: document.getElementById('chat-content'),
     scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
     approvalDock: document.getElementById('sticky-approval-dock'),
+    composerCard: document.getElementById('composer-card'),
     slashMenu: document.getElementById('slash-menu'),
+    mentionMenu: document.getElementById('mention-menu'),
+    composerAttachments: document.getElementById('composer-attachments'),
+    composerFileInput: document.getElementById('composer-file-input'),
     composerControls: document.getElementById('composer-controls'),
     composerInput: document.getElementById('composer-input'),
     composerActions: document.getElementById('composer-actions'),
@@ -1001,9 +1359,10 @@ async function refreshThreadDiff(threadId = store.getState().activeThreadId, { s
 async function handleSendComposer() {
   const state = store.getState();
   const prompt = els.composerInput.value.trim();
-  if (!prompt) return;
+  const attachments = [...(state.composerAttachments || [])];
+  if (!prompt && attachments.length === 0) return;
 
-  if (prompt.startsWith('/')) {
+  if (prompt.startsWith('/') && attachments.length === 0) {
     const handled = await tryExecuteSlashCommand(prompt);
     if (handled) return;
   }
@@ -1075,9 +1434,11 @@ async function handleSendComposer() {
   if (activeThread) {
     try {
       els.composerInput.value = '';
+      state.composerAttachments = [];
+      renderComposerAttachments(state);
       autoResizeTextarea();
       autoScrollEnabled = true;
-      const res = await api.startTurn(activeThread.id, prompt);
+      const res = await api.startTurn(activeThread.id, prompt, [], attachments);
       if (res?.turn) {
         store.upsertTurn(activeThread.id, res.turn);
       }
@@ -1086,6 +1447,8 @@ async function handleSendComposer() {
       scrollToBottom(true);
     } catch (err) {
       els.composerInput.value = prompt;
+      state.composerAttachments = attachments;
+      renderComposerAttachments(state);
       autoResizeTextarea();
       showToast(err?.message || '发送失败', 'error');
     }
@@ -1108,10 +1471,13 @@ async function handleSendComposer() {
     permissionMode: state.draft.permissionMode || 'supervised',
     workspaceMode: worktreeEligible && state.draft.workspaceMode === 'worktree' ? 'worktree' : 'direct',
     initialPrompt: prompt,
+    ...(attachments.length > 0 ? { attachments } : {}),
   };
 
   try {
     els.composerInput.value = '';
+    state.composerAttachments = [];
+    renderComposerAttachments(state);
     autoResizeTextarea();
     autoScrollEnabled = true;
     const res = await api.createThread(payload);
@@ -1124,6 +1490,8 @@ async function handleSendComposer() {
     }
   } catch (err) {
     els.composerInput.value = prompt;
+    state.composerAttachments = attachments;
+    renderComposerAttachments(state);
     autoResizeTextarea();
     showToast(err?.message || '创建对话失败', 'error');
   }
@@ -1674,12 +2042,14 @@ function renderTopbar(state) {
   const project = getActiveProject(state);
   const diffSummary = state.diff.threadId === thread?.id ? state.diff.data?.summary : null;
 
+  const sideChatRunning = getActiveSideChat(state).status === 'running';
   const sig = JSON.stringify({
     layoutMode: state.layoutMode,
     sidebarCollapsed: state.sidebarCollapsed,
     sidebarOpen: state.sidebarOpen,
     rightPanelOpen: state.rightPanelOpen,
     rightPanelTab: state.rightPanelTab,
+    sideChatRunning,
     sseStatus: state.sseStatus,
     thread: thread ? [thread.id, thread.title, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status] : null,
     project: project ? [project.id, project.name] : null,
@@ -1731,6 +2101,7 @@ function renderTopbar(state) {
       ${!isNarrow && thread?.providerThreadId
         ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-resume" title="复制终端恢复命令: codex resume ${escapeHtml(thread.providerThreadId)}">${ICONS.terminal}<span>resume</span></button>`
         : ''}
+      <button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'side' ? 'btn-primary' : 'btn-ghost'}" data-action="open-side-chat" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span>侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
       ${thread
         ? `<button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'diff' ? 'btn-primary' : 'btn-ghost'}" data-action="open-diff-tab" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
         : ''}
@@ -2279,9 +2650,21 @@ function renderTurnInnerHtml(turn, activeApprovals, state) {
   const showStatusBadge = turn.status !== 'completed';
   const showFooter = showStatusBadge || Boolean(usageHtml);
 
+  const turnAttachments = Array.isArray(turn.attachments) ? turn.attachments : [];
+  const attachmentsHtml = turnAttachments.length > 0
+    ? `<div class="user-attachments">
+        ${turnAttachments.map((att) => `
+          <button type="button" class="user-attachment-pill" data-copy-path="${escapeHtml(att.path)}" title="点击复制路径: ${escapeHtml(att.path)}">
+            ${att.isImage ? ICONS.image : ICONS.file}
+            <span>${escapeHtml(att.name)}</span>
+          </button>
+        `).join('')}
+      </div>`
+    : '';
+
   return `
-    ${turn.prompt
-      ? `<div class="user-bubble"><p class="user-prompt-text">${escapeHtml(turn.prompt)}</p></div>`
+    ${turn.prompt || attachmentsHtml
+      ? `<div class="user-bubble">${attachmentsHtml}${turn.prompt ? `<p class="user-prompt-text">${escapeHtml(turn.prompt)}</p>` : ''}</div>`
       : ''}
     <div class="turn-assistant-stream">
       ${planHtml}
@@ -2771,6 +3154,10 @@ function renderComposerControls(state) {
   }
 
   els.composerControls.innerHTML = `
+    <button type="button" class="pill-toggle-btn" data-action="pick-attachments" title="导入本地文件或图片到对话（也可直接粘贴截图、拖入文件或输入 @ 引用）">
+      ${ICONS.paperclip}
+      <span>文件</span>
+    </button>
     ${projectCtrlHtml}
     ${renderPopoverDropdown({
       id: 'model',
@@ -3044,19 +3431,61 @@ function renderStatusTabHtml(state) {
   `;
 }
 
+function renderSideChatMessagesHtml(sideChat) {
+  const turns = Array.isArray(sideChat?.turns) ? sideChat.turns : [];
+  if (turns.length === 0) {
+    return `
+      <div class="side-chat-empty">
+        <div class="side-chat-empty-title">侧边聊天（/btw）</div>
+        <div class="side-chat-empty-desc">基于当前主对话上下文临时分叉（ephemeral），可随时穿插提问、解释代码或对比方案，<strong>不会污染主对话历史</strong>，且支持与主任务并行运行。</div>
+      </div>
+    `;
+  }
+  return turns.map((turn) => {
+    const isRunning = turn.status === 'running';
+    const blocks = groupTurnEvents(turn.events || [], [], `side:${turn.id}`, isRunning);
+    const bodyHtml = blocks.map((b) => {
+      if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
+      if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
+      return '';
+    }).join('');
+    return `
+      <div class="side-turn">
+        ${turn.prompt ? `<div class="side-user-msg">${escapeHtml(turn.prompt)}</div>` : ''}
+        <div class="side-assistant-msg">
+          ${bodyHtml || (isRunning ? '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在思考回复...</span></div>' : '')}
+          ${turn.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(turn.error)}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function renderDiffDrawer(state) {
   const thread = getActiveThread(state);
   const shouldShow = Boolean(state.rightPanelOpen);
   els.diffDrawer.classList.toggle('hidden', !shouldShow);
-  els.diffDrawer.classList.toggle('is-diff-wide', state.rightPanelTab === 'diff');
+  els.diffDrawer.classList.toggle('is-diff-wide', state.rightPanelTab === 'diff' || state.rightPanelTab === 'side');
 
   if (!shouldShow) {
     lastSig.diff = 'hidden';
     return;
   }
 
-  const activeTab = state.rightPanelTab === 'diff' ? 'diff' : 'status';
+  const activeTab = state.rightPanelTab === 'diff'
+    ? 'diff'
+    : state.rightPanelTab === 'side'
+      ? 'side'
+      : 'status';
   const telemetry = getThreadTelemetry(state);
+  const sideChat = getActiveSideChat(state);
+  const sideTurnsSig = activeTab === 'side'
+    ? sideChat.turns.map((t) => {
+        const len = Array.isArray(t.events) ? t.events.length : 0;
+        const lastEv = len > 0 ? t.events[len - 1] : null;
+        return `${t.id}:${t.status}:${len}:${String(lastEv?.text || '').length}:${t.error || ''}`;
+      }).join('|')
+    : '';
   const sig = JSON.stringify({
     activeTab,
     sseStatus: state.sseStatus,
@@ -3067,28 +3496,85 @@ function renderDiffDrawer(state) {
     runningCount: state.threads.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length,
     pendingApprovals: getActivePendingApprovals(state).length,
     telemetry,
+    sideStatus: sideChat.status,
+    sideCount: sideChat.turns.length,
+    sideForked: Boolean(sideChat.forkedFromProviderThreadId),
+    sideTurnsSig,
     diff: activeTab === 'diff' ? state.diff : null,
   });
   if (sig === lastSig.diff) return;
   lastSig.diff = sig;
 
+  // Incremental update when Side Chat tab is already mounted so #side-chat-input never loses focus
+  if (activeTab === 'side') {
+    const existingFeed = els.diffDrawer.querySelector('#side-chat-messages');
+    const existingAction = els.diffDrawer.querySelector('#side-chat-action-btn');
+    const existingCtx = els.diffDrawer.querySelector('#side-chat-ctx-pill');
+    if (existingFeed && existingAction) {
+      const nearBottom = existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 64;
+      existingFeed.innerHTML = renderSideChatMessagesHtml(sideChat);
+      if (nearBottom) {
+        existingFeed.scrollTop = existingFeed.scrollHeight;
+      }
+      if (existingCtx) {
+        existingCtx.textContent = sideChat.forkedFromProviderThreadId || thread?.providerThreadId
+          ? '已继承当前主对话上下文 · 不污染主对话'
+          : '独立临时会话 · 不写入历史';
+      }
+      const isSideBusy = sideChat.status === 'running';
+      existingAction.setAttribute('data-action', isSideBusy ? 'abort-side-chat' : 'send-side-chat');
+      existingAction.className = isSideBusy ? 'btn btn-danger btn-xs' : 'btn btn-primary btn-xs';
+      existingAction.textContent = isSideBusy ? '中止' : '发送';
+      return;
+    }
+  }
+
+  const isSideBusy = sideChat.status === 'running';
+  const sideBodyHtml = `
+    <div class="side-chat-shell">
+      <div class="side-chat-banner">
+        <span id="side-chat-ctx-pill" class="side-chat-ctx-pill">${
+          sideChat.forkedFromProviderThreadId || thread?.providerThreadId
+            ? '已继承当前主对话上下文 · 不污染主对话'
+            : '独立临时会话 · 不写入历史'
+        }</span>
+      </div>
+      <div id="side-chat-messages" class="side-chat-messages">
+        ${renderSideChatMessagesHtml(sideChat)}
+      </div>
+      <div class="side-chat-composer">
+        <textarea id="side-chat-input" class="side-chat-textarea" rows="2" placeholder="顺便问一句（Enter 发送，Shift+Enter 换行）...">${escapeHtml(sideChatDraftText)}</textarea>
+        <div class="side-chat-composer-bar">
+          <span class="meta-dim">只读模式 · 支持与主对话并行</span>
+          <button id="side-chat-action-btn" type="button" class="btn ${isSideBusy ? 'btn-danger' : 'btn-primary'} btn-xs" data-action="${isSideBusy ? 'abort-side-chat' : 'send-side-chat'}">${isSideBusy ? '中止' : '发送'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+
   els.diffDrawer.innerHTML = `
     <div class="diff-drawer-header">
       <div class="panel-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="${activeTab === 'status' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'status' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="status">状态</button>
-        <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动 Diff${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
+        <button type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideChat.turns.length ? ` (${sideChat.turns.length})` : ''}</button>
+        <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
       </div>
       <div class="diff-drawer-actions">
+        ${activeTab === 'side' && sideChat.turns.length > 0
+          ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置侧边聊天上下文">${ICONS.refresh}</button>`
+          : ''}
         ${activeTab === 'diff' && thread
           ? `<button type="button" class="mini-icon-btn" data-action="refresh-diff" ${state.diff.loading ? 'disabled' : ''} title="刷新 Diff">${ICONS.refresh}</button>`
           : ''}
         <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
       </div>
     </div>
-    <div class="diff-drawer-body">
+    <div class="diff-drawer-body ${activeTab === 'side' ? 'is-side-chat-body' : ''}">
       ${activeTab === 'diff'
         ? renderDiffDrawerHtml({ thread, diffState: state.diff })
-        : renderStatusTabHtml(state)}
+        : activeTab === 'side'
+          ? sideBodyHtml
+          : renderStatusTabHtml(state)}
     </div>
   `;
 }
@@ -3330,8 +3816,86 @@ function bindGlobalEvents() {
   els.composerInput.addEventListener('input', () => {
     autoResizeTextarea();
     updateSlashMenuFromInput();
+    if (!slashMenu.open) {
+      updateMentionMenuFromInput();
+    } else {
+      closeMentionMenu();
+    }
+  });
+  els.composerInput.addEventListener('paste', (ev) => {
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      ev.preventDefault();
+      void handleBrowserFilesUpload(files);
+    }
+  });
+  els.composerFileInput?.addEventListener('change', (ev) => {
+    const input = ev.target;
+    if (input instanceof HTMLInputElement && input.files?.length) {
+      void handleBrowserFilesUpload(input.files);
+      input.value = '';
+    }
+  });
+  els.composerCard?.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+    els.composerCard.classList.add('is-dragover');
+  });
+  els.composerCard?.addEventListener('dragleave', () => {
+    els.composerCard.classList.remove('is-dragover');
+  });
+  els.composerCard?.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    els.composerCard.classList.remove('is-dragover');
+    if (ev.dataTransfer?.files?.length) {
+      void handleBrowserFilesUpload(ev.dataTransfer.files);
+    }
+  });
+  els.diffDrawer.addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (t instanceof HTMLTextAreaElement && t.id === 'side-chat-input') {
+      sideChatDraftText = t.value;
+    }
+  });
+  els.diffDrawer.addEventListener('keydown', (ev) => {
+    const t = ev.target;
+    if (t instanceof HTMLTextAreaElement && t.id === 'side-chat-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      void handleSendSideChat();
+    }
   });
   els.composerInput.addEventListener('keydown', (ev) => {
+    if (mentionMenu.open && mentionMenu.items.length > 0 && !ev.isComposing) {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        mentionMenu.selectedIndex = (mentionMenu.selectedIndex + 1) % mentionMenu.items.length;
+        renderMentionMenu();
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        mentionMenu.selectedIndex = (mentionMenu.selectedIndex - 1 + mentionMenu.items.length) % mentionMenu.items.length;
+        renderMentionMenu();
+        return;
+      }
+      if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') {
+        ev.preventDefault();
+        applyMentionSelection(mentionMenu.items[mentionMenu.selectedIndex]);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeMentionMenu();
+        return;
+      }
+    }
     if (slashMenu.open && slashMenu.items.length > 0 && !ev.isComposing) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -3441,6 +4005,9 @@ function bindGlobalEvents() {
     if (slashMenu.open && !target.closest('#slash-menu') && target !== els.composerInput) {
       closeSlashMenu();
     }
+    if (mentionMenu.open && !target.closest('#mention-menu') && target !== els.composerInput) {
+      closeMentionMenu();
+    }
 
     const actionEl = target.closest('[data-action]');
     if (!actionEl) return;
@@ -3485,14 +4052,47 @@ function bindGlobalEvents() {
           refreshThreadDiff(state.activeThreadId);
         }
         break;
+      case 'open-side-chat':
+        if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+          state.rightPanelUserToggled = true;
+          state.rightPanelOpen = false;
+          store.notify(true);
+        } else {
+          openSideChatTab();
+        }
+        break;
+      case 'send-side-chat':
+        void handleSendSideChat();
+        break;
+      case 'abort-side-chat':
+        void handleAbortSideChat();
+        break;
+      case 'reset-side-chat':
+        void handleResetSideChat();
+        break;
+      case 'pick-attachments':
+        void handlePickAttachments();
+        break;
+      case 'remove-attachment':
+        removeComposerAttachment(actionEl.getAttribute('data-path') || '');
+        break;
+      case 'pick-mention-item': {
+        const idx = Number(actionEl.getAttribute('data-mention-index'));
+        const item = Number.isInteger(idx) ? mentionMenu.items[idx] : null;
+        if (item) applyMentionSelection(item);
+        break;
+      }
       case 'set-right-tab': {
-        const tab = actionEl.getAttribute('data-tab') === 'diff' ? 'diff' : 'status';
+        const rawTab = actionEl.getAttribute('data-tab');
+        const tab = rawTab === 'diff' ? 'diff' : rawTab === 'side' ? 'side' : 'status';
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = true;
         state.rightPanelTab = tab;
         store.notify(true);
         if (tab === 'diff' && state.activeThreadId) {
           refreshThreadDiff(state.activeThreadId);
+        } else if (tab === 'side') {
+          void loadSideChat(state.activeThreadId);
         }
         break;
       }

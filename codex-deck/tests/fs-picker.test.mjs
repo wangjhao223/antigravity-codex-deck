@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { browseDirectory } from '../sidecars/codex-deck/server/fs-picker.mjs';
+import {
+  browseDirectory,
+  isImageFilePath,
+  saveUploadedFile,
+  searchWorkspaceFilesFallback,
+} from '../sidecars/codex-deck/server/fs-picker.mjs';
 import { startHttpServer } from '../sidecars/codex-deck/server/http.mjs';
 
 test('browseDirectory lists subdirectories, git markers, hidden toggle, and errors on invalid paths', () => {
@@ -90,5 +95,34 @@ test('HTTP /api/fs/browse and /api/fs/pick-directory enforce token auth and forw
   } finally {
     await srv.close();
     rmSync(publicDir, { recursive: true, force: true });
+  }
+});
+
+test('saveUploadedFile and searchWorkspaceFilesFallback handle uploads, images, and workspace search', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-deck-upload-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'router.mjs'), 'export default 1;\n');
+    writeFileSync(join(dir, 'node_modules', 'pkg', 'router.mjs'), 'ignored');
+
+    assert.equal(isImageFilePath('/tmp/demo.PNG'), true);
+    assert.equal(isImageFilePath('/tmp/demo.mjs'), false);
+
+    const saved = saveUploadedFile({
+      dataDir: dir,
+      name: 'screen.png',
+      base64: Buffer.from('fake-png-bytes').toString('base64'),
+      mimeType: 'image/png',
+    });
+    assert.equal(saved.isImage, true);
+    assert.equal(saved.size, 14);
+    assert.match(saved.path, /uploads\/.*screen\.png$/);
+
+    const matches = searchWorkspaceFilesFallback({ root: dir, query: 'router' });
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].relPath, 'src/router.mjs');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

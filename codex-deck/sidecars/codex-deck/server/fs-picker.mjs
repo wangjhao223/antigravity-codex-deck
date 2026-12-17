@@ -1,8 +1,17 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '__pycache__', '.venv', 'target']);
+const MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
+
+export function isImageFilePath(filePath) {
+  return IMAGE_EXTENSIONS.has(extname(String(filePath || '')).toLowerCase());
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -332,4 +341,247 @@ export async function pickNativeDirectory({ initialPath = '' } = {}) {
     path: null,
     error: '当前环境无系统桌面文件选择器，请直接使用下方内嵌目录浏览器。',
   };
+}
+
+function buildPowerShellOpenFilesScript(winInitialDir) {
+  const escapedInit = String(winInitialDir || '').replace(/'/g, "''");
+  const lines = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.WindowState = [System.Windows.Forms.FormWindowState]::Minimized',
+    '$owner.ShowInTaskbar = $false',
+    '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+    "$dlg.Title = '选择要导入到对话的文件或图片'",
+    '$dlg.Multiselect = $true',
+    "$dlg.Filter = '所有文件 (*.*)|*.*|图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif'",
+  ];
+  if (escapedInit) {
+    lines.push(`if (Test-Path -LiteralPath '${escapedInit}') { $dlg.InitialDirectory = '${escapedInit}' }`);
+  }
+  lines.push(
+    '$result = $dlg.ShowDialog($owner)',
+    '$owner.Dispose()',
+    'if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.FileNames.Count -gt 0) { $dlg.FileNames | ForEach-Object { Write-Output $_ } }'
+  );
+  return lines.join('; ');
+}
+
+function buildFileMeta(filePath) {
+  const abs = resolve(filePath);
+  let size = 0;
+  try {
+    size = statSync(abs).size;
+  } catch {
+    size = 0;
+  }
+  return {
+    path: abs,
+    name: basename(abs),
+    isImage: isImageFilePath(abs),
+    size,
+  };
+}
+
+/**
+ * Open host OS native multi-file picker dialog for attaching local files/images to chat.
+ */
+export async function pickNativeFiles({ initialPath = '' } = {}) {
+  const startPath = typeof initialPath === 'string' && initialPath.trim() && existsSync(initialPath.trim())
+    ? resolve(initialPath.trim())
+    : homedir();
+
+  if (isWslLinux()) {
+    const psExe = findExecutableOnPath(
+      ['powershell.exe'],
+      ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0']
+    );
+    const wslpathBin = findExecutableOnPath(['wslpath'], ['/usr/bin', '/bin']);
+    if (!psExe || !wslpathBin) {
+      return { supported: false, cancelled: false, files: [], error: '未检测到 powershell.exe / wslpath' };
+    }
+
+    let winInit = '';
+    try {
+      const { stdout } = await execFileAsync(wslpathBin, ['-w', startPath], { windowsHide: true, timeout: 5000 });
+      winInit = stdout.trim();
+    } catch {
+      winInit = '';
+    }
+
+    const script = buildPowerShellOpenFilesScript(winInit);
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    try {
+      const { stdout } = await execFileAsync(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+        { windowsHide: true, timeout: 180_000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      const winPaths = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (winPaths.length === 0) {
+        return { supported: true, cancelled: true, files: [] };
+      }
+      const files = [];
+      for (const wp of winPaths) {
+        try {
+          const { stdout: linuxOut } = await execFileAsync(wslpathBin, ['-u', wp], { windowsHide: true, timeout: 5000 });
+          const lp = linuxOut.trim();
+          if (lp && existsSync(lp)) {
+            files.push(buildFileMeta(lp));
+          }
+        } catch {
+          // skip unreadable path
+        }
+      }
+      return { supported: true, cancelled: false, files };
+    } catch (err) {
+      return { supported: true, cancelled: false, files: [], error: err?.message || '打开系统文件选择器失败' };
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const script = buildPowerShellOpenFilesScript(startPath);
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+        { windowsHide: true, timeout: 180_000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      const picked = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (picked.length === 0) return { supported: true, cancelled: true, files: [] };
+      return { supported: true, cancelled: false, files: picked.filter((p) => existsSync(p)).map(buildFileMeta) };
+    } catch (err) {
+      return { supported: true, cancelled: false, files: [], error: err?.message || '打开系统文件选择器失败' };
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    try {
+      const escaped = startPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const { stdout } = await execFileAsync(
+        'osascript',
+        ['-e', `set chosen to choose file with prompt "选择要导入到对话的文件" default location POSIX file "${escaped}" with multiple selections allowed\nset out to ""\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out`],
+        { timeout: 180_000 }
+      );
+      const picked = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (picked.length === 0) return { supported: true, cancelled: true, files: [] };
+      return { supported: true, cancelled: false, files: picked.filter((p) => existsSync(p)).map(buildFileMeta) };
+    } catch (err) {
+      if (/User canceled|-128/i.test(String(err?.stderr || err?.message || ''))) {
+        return { supported: true, cancelled: true, files: [] };
+      }
+      return { supported: true, cancelled: false, files: [], error: err?.message || '打开 Finder 失败' };
+    }
+  }
+
+  const zenityBin = findExecutableOnPath(['zenity'], ['/usr/bin', '/usr/local/bin']);
+  if (zenityBin) {
+    try {
+      const { stdout } = await execFileAsync(
+        zenityBin,
+        ['--file-selection', '--multiple', '--separator=\n', '--title=选择要导入到对话的文件', `--filename=${startPath}/`],
+        { timeout: 180_000 }
+      );
+      const picked = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (picked.length === 0) return { supported: true, cancelled: true, files: [] };
+      return { supported: true, cancelled: false, files: picked.filter((p) => existsSync(p)).map(buildFileMeta) };
+    } catch (err) {
+      if (err?.code === 1) return { supported: true, cancelled: true, files: [] };
+      return { supported: true, cancelled: false, files: [], error: err?.message || '打开 zenity 失败' };
+    }
+  }
+
+  return { supported: false, cancelled: false, files: [], error: '当前环境无系统文件选择器，已回退浏览器文件上传' };
+}
+
+/**
+ * Save a pasted/dragged/uploaded file into <dataDir>/uploads and return its local metadata.
+ */
+export function saveUploadedFile({ dataDir, name = 'attachment', base64 = '', mimeType = '' } = {}) {
+  if (!dataDir) {
+    throw createFsError(500, 'Missing dataDir for upload', 'UPLOAD_ERROR');
+  }
+  if (typeof base64 !== 'string' || !base64.trim()) {
+    throw createFsError(400, 'base64 file content is required', 'EMPTY_UPLOAD');
+  }
+  const stripped = base64.includes(',') && base64.startsWith('data:')
+    ? base64.slice(base64.indexOf(',') + 1)
+    : base64;
+  const buf = Buffer.from(stripped.trim(), 'base64');
+  if (buf.length === 0) {
+    throw createFsError(400, 'Uploaded file is empty', 'EMPTY_UPLOAD');
+  }
+  if (buf.length > MAX_UPLOAD_BYTES) {
+    throw createFsError(413, '文件超过 24 MB 大小限制', 'FILE_TOO_LARGE');
+  }
+
+  const rawName = basename(String(name || 'attachment')).replace(/[^\w.\u4e00-\u9fa5 -]+/g, '_').trim() || 'attachment';
+  const extFromName = extname(rawName);
+  let safeName = rawName.slice(0, 120);
+  if (!extFromName && typeof mimeType === 'string') {
+    if (mimeType.includes('png')) safeName += '.png';
+    else if (mimeType.includes('jpeg') || mimeType.includes('jpg')) safeName += '.jpg';
+    else if (mimeType.includes('webp')) safeName += '.webp';
+    else if (mimeType.includes('gif')) safeName += '.gif';
+    else if (mimeType.includes('plain')) safeName += '.txt';
+  }
+
+  const uploadsDir = join(resolve(dataDir), 'uploads');
+  mkdirSync(uploadsDir, { recursive: true });
+  const storedFile = join(uploadsDir, `${randomUUID().slice(0, 8)}-${safeName}`);
+  writeFileSync(storedFile, buf);
+
+  return {
+    path: storedFile,
+    name: safeName,
+    isImage: isImageFilePath(storedFile) || String(mimeType || '').startsWith('image/'),
+    size: buf.length,
+    mimeType: String(mimeType || ''),
+  };
+}
+
+/**
+ * Lightweight recursive workspace file search fallback when Codex fuzzyFileSearch is unavailable.
+ */
+export function searchWorkspaceFilesFallback({ root, query = '', limit = 20 } = {}) {
+  if (!root || !existsSync(root)) return [];
+  const rootAbs = resolve(root);
+  const needle = String(query || '').trim().toLowerCase();
+  const matches = [];
+  const queue = [{ dir: rootAbs, depth: 0 }];
+  let scanned = 0;
+
+  while (queue.length > 0 && matches.length < limit && scanned < 2500) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      scanned += 1;
+      const full = join(dir, entry.name);
+      const rel = relative(rootAbs, full).replace(/\\/g, '/');
+      if (entry.isDirectory()) {
+        if (IGNORED_SEARCH_DIRS.has(entry.name) || depth >= 5) continue;
+        queue.push({ dir: full, depth: depth + 1 });
+        continue;
+      }
+      if (!needle || rel.toLowerCase().includes(needle) || entry.name.toLowerCase().includes(needle)) {
+        matches.push({
+          root: rootAbs,
+          path: full,
+          relPath: rel,
+          name: entry.name,
+          isImage: isImageFilePath(full),
+        });
+        if (matches.length >= limit) break;
+      }
+    }
+  }
+  return matches;
 }

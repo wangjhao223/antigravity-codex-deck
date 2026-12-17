@@ -167,11 +167,61 @@
       });
     },
 
-    startTurn(threadId, prompt, skills) {
-      const body = Array.isArray(skills) && skills.length > 0 ? { prompt, skills } : { prompt };
+    startTurn(threadId, prompt, skills, attachments) {
+      const body = { prompt };
+      if (Array.isArray(skills) && skills.length > 0) body.skills = skills;
+      if (Array.isArray(attachments) && attachments.length > 0) body.attachments = attachments;
       return request(`/api/threads/${encodeURIComponent(threadId)}/turns`, {
         method: 'POST',
         body,
+      });
+    },
+
+    pickFiles(initialPath = '') {
+      return request('/api/fs/pick-files', {
+        method: 'POST',
+        body: { initialPath },
+      });
+    },
+
+    uploadFile({ name, base64, mimeType = '' }) {
+      return request('/api/uploads', {
+        method: 'POST',
+        body: { name, base64, mimeType },
+      });
+    },
+
+    searchFiles(root, query = '') {
+      const params = new URLSearchParams();
+      if (root) params.set('root', root);
+      if (query) params.set('q', query);
+      return request(`/api/fs/search?${params.toString()}`);
+    },
+
+    getSideChat(threadId) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat`);
+    },
+
+    startSideChatTurn(threadId, { prompt, attachments = [], cwd = '', model = 'default', reasoningEffort = '' } = {}) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/turns`, {
+        method: 'POST',
+        body: { prompt, attachments, cwd, model, reasoningEffort },
+      });
+    },
+
+    abortSideChatTurn(threadId) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/abort`, {
+        method: 'POST',
+      });
+    },
+
+    resetSideChat(threadId) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/reset`, {
+        method: 'POST',
       });
     },
 

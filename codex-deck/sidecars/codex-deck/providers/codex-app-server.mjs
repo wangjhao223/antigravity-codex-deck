@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { buildCodexEnv, probeCodexVersion } from './codex-env.mjs';
 import {
   createEvent,
@@ -1197,11 +1198,71 @@ export class CodexAppServerAdapter {
     return { ok: true };
   }
 
+  async fuzzyFileSearch({ root, query = '' }) {
+    await this.ensureReady();
+    if (!root) return [];
+    const res = await this._sendRequest('fuzzyFileSearch', {
+      query: String(query || ''),
+      roots: [root],
+      cancellationToken: null,
+    });
+    const files = Array.isArray(res?.files) ? res.files : [];
+    const imgExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+    return files.slice(0, 25).map((f) => {
+      const rel = String(f.path || '');
+      const fullPath = isAbsolute(rel) ? rel : resolve(f.root || root, rel);
+      const name = f.file_name || basename(fullPath);
+      return {
+        root: f.root || root,
+        path: fullPath,
+        relPath: rel,
+        name,
+        isImage: imgExts.has(extname(name).toLowerCase()),
+        score: f.score ?? 0,
+      };
+    });
+  }
+
+  _buildTurnInput({ prompt, skills = [], attachments = [] }) {
+    const input = [];
+    const imgExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+    for (const sk of Array.isArray(skills) ? skills : []) {
+      if (sk && sk.name && sk.path) {
+        input.push({ type: 'skill', name: sk.name, path: sk.path });
+      }
+    }
+    const nonImageFiles = [];
+    for (const att of Array.isArray(attachments) ? attachments : []) {
+      if (!att || typeof att.path !== 'string' || !att.path.trim()) continue;
+      const absPath = att.path.trim();
+      const name = typeof att.name === 'string' && att.name.trim() ? att.name.trim() : basename(absPath);
+      const isImg = Boolean(att.isImage) || imgExts.has(extname(absPath).toLowerCase());
+      if (isImg) {
+        input.push({ type: 'localImage', path: absPath });
+      } else {
+        input.push({ type: 'mention', name, path: absPath });
+        nonImageFiles.push({ name, path: absPath });
+      }
+    }
+    let finalText = typeof prompt === 'string' ? prompt : '';
+    if (nonImageFiles.length > 0) {
+      const refs = nonImageFiles.map((f) => `- ${f.name}: ${f.path}`).join('\n');
+      finalText = finalText.trim()
+        ? `${finalText}\n\n[导入文件]\n${refs}`
+        : `请查看以下导入文件：\n${refs}`;
+    } else if (!finalText.trim() && input.length > 0) {
+      finalText = '请查看我发送的附件。';
+    }
+    input.push({ type: 'text', text: finalText, text_elements: [] });
+    return input;
+  }
+
   async startTurn({
     thread,
     turnId,
     prompt,
     skills = [],
+    attachments = [],
     reviewTarget = null,
     onEvent,
     onProviderThreadId,
@@ -1283,13 +1344,7 @@ export class CodexAppServerAdapter {
           delivery: 'inline',
         });
       } else {
-        const input = [];
-        for (const sk of Array.isArray(skills) ? skills : []) {
-          if (sk && sk.name && sk.path) {
-            input.push({ type: 'skill', name: sk.name, path: sk.path });
-          }
-        }
-        input.push({ type: 'text', text: prompt, text_elements: [] });
+        const input = this._buildTurnInput({ prompt, skills, attachments });
         turnRes = await this._sendRequest('turn/start', {
           threadId: providerThreadId,
           input,
@@ -1410,6 +1465,129 @@ export class CodexAppServerAdapter {
       this._pendingAbortTimers.add(timer);
     }
 
+    return { ok: true };
+  }
+
+  async startSideTurn({
+    parentProviderThreadId = null,
+    sideProviderThreadId = null,
+    cwd = null,
+    model = null,
+    reasoningEffort = null,
+    prompt,
+    attachments = [],
+    onSideProviderThreadId,
+    onProviderTurnId,
+    onEvent,
+    onUsage,
+    onDone,
+    onError,
+  }) {
+    await this.ensureReady();
+    const resolvedModel = model && model !== 'default' ? model : null;
+    const resolvedEffort = reasoningEffort || null;
+    const readOnlySandboxPolicy = { type: 'readOnly', networkAccess: false };
+
+    let targetThreadId = sideProviderThreadId || null;
+    if (!targetThreadId) {
+      if (parentProviderThreadId) {
+        const forkRes = await this._sendRequest('thread/fork', {
+          threadId: parentProviderThreadId,
+          ephemeral: true,
+          excludeTurns: true,
+          cwd,
+          model: resolvedModel,
+          approvalPolicy: 'never',
+          sandbox: 'read-only',
+        });
+        targetThreadId = forkRes?.thread?.id;
+      } else {
+        const startRes = await this._sendRequest('thread/start', {
+          ephemeral: true,
+          cwd,
+          model: resolvedModel,
+          approvalPolicy: 'never',
+          sandbox: 'read-only',
+        });
+        targetThreadId = startRes?.thread?.id;
+      }
+      if (!targetThreadId) {
+        throw new Error('Failed to create ephemeral side chat thread');
+      }
+      this._loadedThreads.add(targetThreadId);
+      onSideProviderThreadId?.(targetThreadId);
+    }
+
+    if (this._activeTurns.has(targetThreadId)) {
+      const err = new Error('Side chat already has an active turn');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const turnCtx = {
+      threadId: targetThreadId,
+      providerThreadId: targetThreadId,
+      turnId: randomUUID(),
+      providerTurnId: null,
+      normCtx: ensureNormCtx({}),
+      done: false,
+      abortRequested: false,
+      interruptSent: false,
+      abortFallbackTimer: null,
+      lastError: null,
+      onEvent,
+      onProviderTurnId,
+      onUsage,
+      onApprovalRequest: null,
+      onApprovalResolved: null,
+      onDone,
+      onError,
+    };
+
+    this._activeTurns.set(targetThreadId, turnCtx);
+
+    let turnRes;
+    try {
+      const input = this._buildTurnInput({ prompt, attachments });
+      turnRes = await this._sendRequest('turn/start', {
+        threadId: targetThreadId,
+        input,
+        cwd,
+        model: resolvedModel,
+        effort: resolvedEffort,
+        approvalPolicy: 'never',
+        sandboxPolicy: readOnlySandboxPolicy,
+      });
+    } catch (err) {
+      if (!turnCtx.done) {
+        turnCtx.done = true;
+        if (this._activeTurns.get(targetThreadId) === turnCtx) {
+          this._activeTurns.delete(targetThreadId);
+        }
+      }
+      throw err;
+    }
+
+    const returnedTurnId = turnRes?.turn?.id;
+    if (returnedTurnId && !turnCtx.providerTurnId && !turnCtx.done) {
+      turnCtx.providerTurnId = returnedTurnId;
+      turnCtx.onProviderTurnId?.(returnedTurnId);
+    }
+    return { ok: true, sideProviderThreadId: targetThreadId };
+  }
+
+  async abortSideTurn({ sideProviderThreadId, providerTurnId = null }) {
+    if (!sideProviderThreadId) return { ok: false };
+    return this.abortTurn({
+      thread: { providerThreadId: sideProviderThreadId },
+      providerTurnId,
+    });
+  }
+
+  async closeSideThread({ sideProviderThreadId }) {
+    if (!sideProviderThreadId || !this._ready) return { ok: true };
+    this._loadedThreads.delete(sideProviderThreadId);
+    await this._sendRequest('thread/unsubscribe', { threadId: sideProviderThreadId }, 3000).catch(() => {});
     return { ok: true };
   }
 

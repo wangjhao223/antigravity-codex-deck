@@ -3377,3 +3377,220 @@ body.vscode-dark .md-file-chip {
     transform: scale(0.85);
   }
 }
+
+/* Composer File Attachments */
+.composer-card.is-dragover {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pri) 16%, transparent);
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 2px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--card-line);
+  background: var(--fill);
+  font-size: var(--text-xs);
+  color: var(--fg);
+}
+
+.attachment-chip.is-image {
+  border-color: color-mix(in srgb, var(--pri) 35%, var(--card-line));
+}
+
+.attachment-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.attachment-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.attachment-chip-size {
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  flex-shrink: 0;
+}
+
+.attachment-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 2px;
+  line-height: 1;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.attachment-chip-remove:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.user-attachment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  color: var(--fg);
+  font-size: var(--text-xs);
+  max-width: 100%;
+}
+
+.user-attachment-pill:hover {
+  background: var(--hover);
+}
+
+/* Side Chat Panel (/btw) */
+.diff-drawer-body.is-side-chat-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.side-chat-banner {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card-bg);
+  flex-shrink: 0;
+}
+
+.side-chat-ctx-pill {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.side-chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.side-chat-empty {
+  margin: auto 4px;
+  padding: 16px;
+  border-radius: var(--r-lg);
+  border: 1px dashed var(--card-line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.side-chat-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.side-chat-empty-desc {
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.side-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.side-user-msg {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 7px 11px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--fill);
+  border: 1px solid var(--line);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.side-assistant-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.side-chat-md {
+  font-size: var(--text-sm);
+  line-height: 1.65;
+}
+
+.side-chat-composer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.side-chat-textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 140px;
+  resize: none;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--fg);
+  padding: 8px 10px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  outline: none;
+}
+
+.side-chat-textarea:focus {
+  border-color: var(--pri);
+}
+
+.side-chat-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

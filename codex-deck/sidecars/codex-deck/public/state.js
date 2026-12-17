@@ -42,6 +42,8 @@ function createAppStore() {
     activeThreadId: null, // null => new thread draft mode
     turnsByThread: new Map(),
     loadedThreads: new Set(),
+    composerAttachments: [], // Array<{ path, name, isImage, size }>
+    sideChatsByThread: new Map(), // key (threadId | '__draft__') -> { threadId, status, turns, sideProviderThreadId, forkedFromProviderThreadId }
 
     draft: {
       model: 'default',
@@ -56,7 +58,7 @@ function createAppStore() {
     diffDrawerOpen: false,
     rightPanelOpen: true,
     rightPanelUserToggled: false,
-    rightPanelTab: 'status', // 'status' | 'diff'
+    rightPanelTab: 'status', // 'status' | 'side' | 'diff'
     openDropdown: null, // 'project' | 'model' | 'effort' | 'permission' | null
     showArchived: false,
 
@@ -384,6 +386,53 @@ function createAppStore() {
             }
           }
           emit();
+          break;
+        }
+
+        case 'side_chat_updated': {
+          if (payload?.threadId) {
+            state.sideChatsByThread.set(payload.threadId, {
+              threadId: payload.threadId,
+              sideProviderThreadId: payload.sideProviderThreadId || null,
+              forkedFromProviderThreadId: payload.forkedFromProviderThreadId || null,
+              status: payload.status || 'idle',
+              turns: Array.isArray(payload.turns) ? payload.turns.map(cloneTurn) : [],
+            });
+            emit();
+          }
+          break;
+        }
+
+        case 'side_chat_event': {
+          const { threadId, turnId, event } = payload || {};
+          if (!threadId || !turnId || !event) break;
+          const session = state.sideChatsByThread.get(threadId);
+          if (!session) break;
+          const turn = session.turns.find((t) => t.id === turnId);
+          if (turn) {
+            if (!Array.isArray(turn.events)) turn.events = [];
+            if (!event.id || !turn.events.some((e) => e.id === event.id)) {
+              turn.events.push(event);
+            }
+          }
+          emit();
+          break;
+        }
+
+        case 'side_chat_done': {
+          const { threadId, turnId, status, finishedAt, error } = payload || {};
+          if (!threadId || !turnId) break;
+          const session = state.sideChatsByThread.get(threadId);
+          if (session) {
+            const turn = session.turns.find((t) => t.id === turnId);
+            if (turn) {
+              turn.status = status || 'completed';
+              if (finishedAt) turn.finishedAt = finishedAt;
+              if (error) turn.error = error;
+            }
+            session.status = status === 'failed' ? 'error' : 'idle';
+            emit();
+          }
           break;
         }
 

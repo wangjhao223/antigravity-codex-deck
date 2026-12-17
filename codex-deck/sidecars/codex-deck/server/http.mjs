@@ -249,6 +249,61 @@ const API_ROUTES = [
     },
   },
   {
+    method: 'POST',
+    pattern: /^\/api\/fs\/pick-files$/,
+    status: 200,
+    handler: async ({ req, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.pickFiles({ initialPath: body?.initialPath || '' });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/uploads$/,
+    status: 201,
+    handler: async ({ req, orchestrator }) => {
+      const body = await readJsonBody(req, 34 * 1024 * 1024);
+      return orchestrator.uploadFile(body);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/fs\/search$/,
+    status: 200,
+    handler: ({ url, orchestrator }) => {
+      const root = url.searchParams.get('root') || '';
+      const query = url.searchParams.get('q') || '';
+      return orchestrator.searchWorkspaceFiles({ root, query });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.getSideChat(decodePathParam(match[1])),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/turns$/,
+    status: 202,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.startSideChatTurn(decodePathParam(match[1]), body);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/abort$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.abortSideChatTurn(decodePathParam(match[1])),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/reset$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.resetSideChat(decodePathParam(match[1])),
+  },
+  {
     method: 'GET',
     pattern: /^\/api\/skills$/,
     status: 200,

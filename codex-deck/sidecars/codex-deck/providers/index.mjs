@@ -262,6 +262,43 @@ export function createCodexProvider({
       return adapter.compactThread(params);
     },
 
+    async fuzzyFileSearch(params) {
+      const bin = resolveBinary();
+      if (!bin && !customAppAdapter) return [];
+      try {
+        const adapter = await selectAdapter();
+        if (typeof adapter.fuzzyFileSearch === 'function') {
+          return await adapter.fuzzyFileSearch(params);
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    },
+
+    async startSideTurn(params) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.startSideTurn !== 'function') {
+        const err = new Error('当前兼容模式不支持原生侧边聊天');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.startSideTurn(params);
+    },
+
+    async abortSideTurn(params) {
+      const adapter = getActiveAdapter();
+      if (!adapter || typeof adapter.abortSideTurn !== 'function') return { ok: false };
+      return adapter.abortSideTurn(params);
+    },
+
+    async closeSideThread(params) {
+      const adapter = getActiveAdapter();
+      if (!adapter || typeof adapter.closeSideThread !== 'function') return { ok: true };
+      return adapter.closeSideThread(params);
+    },
+
     async startTurn(params) {
       const adapter = await selectAdapter();
       const res = await adapter.startTurn(params);

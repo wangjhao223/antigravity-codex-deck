@@ -553,4 +553,59 @@ describe('sse & orchestrator', () => {
 
     await orchestrator.shutdown();
   });
+
+  it('persists turn attachments and runs concurrent ephemeral side chat turns', async () => {
+    const dataDir = makeTempDir('codex-deck-data-');
+    const projDir = makeTempDir('codex-deck-proj-');
+    const sampleFile = join(projDir, 'notes.md');
+    writeFileSync(sampleFile, '# notes\n');
+
+    const store = createStore({ dataDir });
+    const bus = createEventBus({ keepaliveMs: 60000 });
+    const provider = createMockProvider();
+    let capturedMainAttachments = null;
+    const origStart = provider.startTurn.bind(provider);
+    provider.startTurn = async (ctx) => {
+      capturedMainAttachments = ctx.attachments;
+      return origStart(ctx);
+    };
+    let capturedSideCall = null;
+    provider.startSideTurn = async (ctx) => {
+      capturedSideCall = ctx;
+      ctx.onSideProviderThreadId?.('side_ephemeral_1');
+      ctx.onEvent?.({ id: 'se1', ts: Date.now(), type: 'text_delta', text: '这是侧边回答' });
+      ctx.onDone?.({ status: 'completed' });
+      return { ok: true, sideProviderThreadId: 'side_ephemeral_1' };
+    };
+    provider.closeSideThread = async () => ({ ok: true });
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({ projectId: project.id });
+
+    await orchestrator.startTurn(thread.id, {
+      prompt: '读一下这个文件',
+      attachments: [{ path: sampleFile, name: 'notes.md', isImage: false }],
+    });
+    assert.equal(capturedMainAttachments.length, 1);
+    assert.equal(capturedMainAttachments[0].name, 'notes.md');
+
+    // Main thread is still running, start concurrent Side Chat turn!
+    const sideRes = await orchestrator.startSideChatTurn(thread.id, { prompt: '顺便解释一下' });
+    assert.ok(sideRes.turnId);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const sideState = orchestrator.getSideChat(thread.id);
+    assert.equal(sideState.sideProviderThreadId, 'side_ephemeral_1');
+    assert.equal(sideState.status, 'idle');
+    assert.equal(sideState.turns.length, 1);
+    assert.equal(sideState.turns[0].events[0].text, '这是侧边回答');
+    assert.equal(capturedSideCall.prompt, '顺便解释一下');
+
+    const resetState = await orchestrator.resetSideChat(thread.id);
+    assert.equal(resetState.turns.length, 0);
+    assert.equal(resetState.sideProviderThreadId, null);
+
+    await orchestrator.shutdown();
+  });
 });

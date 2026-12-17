@@ -8,7 +8,14 @@ import {
   mergeThreadWorktree,
   removeThreadWorktree,
 } from './worktree.mjs';
-import { browseDirectory as browseFsDirectory, pickNativeDirectory } from './fs-picker.mjs';
+import {
+  browseDirectory as browseFsDirectory,
+  isImageFilePath,
+  pickNativeDirectory,
+  pickNativeFiles,
+  saveUploadedFile,
+  searchWorkspaceFilesFallback,
+} from './fs-picker.mjs';
 
 const VALID_PERMISSION_MODES = new Set([
   'read-only',
@@ -48,7 +55,32 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
   const resolvedDataDir = dataDir ?? store.getDataDir();
   const activeTurns = new Map();
   const pendingApprovals = new Map();
+  const sideChats = new Map(); // threadId -> { threadId, sideProviderThreadId, forkedFromProviderThreadId, status, turns, active }
   let shutdownPromise = null;
+
+  function normalizeAttachmentsInput(rawAttachments) {
+    if (!Array.isArray(rawAttachments)) return [];
+    const out = [];
+    for (const item of rawAttachments) {
+      if (!item || typeof item !== 'object' || typeof item.path !== 'string' || !item.path.trim()) continue;
+      const absPath = resolve(item.path.trim());
+      let size = typeof item.size === 'number' ? item.size : 0;
+      try {
+        const st = statSync(absPath);
+        if (!st.isFile()) continue;
+        size = st.size;
+      } catch {
+        continue;
+      }
+      out.push({
+        path: absPath,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : basename(absPath),
+        isImage: Boolean(item.isImage) || isImageFilePath(absPath),
+        size,
+      });
+    }
+    return out;
+  }
 
   function clearTurnApprovals(turnId) {
     for (const [approvalId, approval] of pendingApprovals.entries()) {
@@ -217,6 +249,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     permissionMode = 'supervised',
     workspaceMode = 'direct',
     initialPrompt,
+    attachments = [],
   } = {}) {
     const project = store.getProject(projectId);
     if (!project) {
@@ -250,13 +283,16 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     }
 
     const promptText = typeof initialPrompt === 'string' ? initialPrompt : '';
-    const hasInitialPrompt = promptText.trim().length > 0;
+    const normalizedAttachments = normalizeAttachmentsInput(attachments);
+    const hasInitialPrompt = promptText.trim().length > 0 || normalizedAttachments.length > 0;
     const derivedTitle =
       typeof title === 'string' && title.trim()
         ? title.trim()
-        : hasInitialPrompt
+        : promptText.trim()
           ? deriveTitle(promptText)
-          : '新对话';
+          : normalizedAttachments.length > 0
+            ? deriveTitle(`文件: ${normalizedAttachments[0].name}`)
+            : '新对话';
 
     const now = Date.now();
     const thread = store.saveThread({
@@ -280,7 +316,10 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     bus.broadcast('thread_updated', { thread });
 
     if (hasInitialPrompt) {
-      const { turnId } = await startTurn(thread.id, { prompt: promptText });
+      const { turnId } = await startTurn(thread.id, {
+        prompt: promptText,
+        attachments: normalizedAttachments,
+      });
       return { thread: store.getThread(thread.id), turnId };
     }
 
@@ -391,14 +430,16 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return { ok: true };
   }
 
-  async function startTurn(threadId, { prompt, skills, reviewTarget } = {}) {
+  async function startTurn(threadId, { prompt, skills, attachments, reviewTarget } = {}) {
     const thread = store.getThread(threadId);
     if (!thread) {
       throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
     }
 
-    if (typeof prompt !== 'string' || !prompt.trim()) {
-      throw httpError(400, 'prompt is required', 'EMPTY_PROMPT');
+    const normalizedAttachments = normalizeAttachmentsInput(attachments);
+    const promptStr = typeof prompt === 'string' ? prompt : '';
+    if (!promptStr.trim() && normalizedAttachments.length === 0) {
+      throw httpError(400, 'prompt or attachments is required', 'EMPTY_PROMPT');
     }
 
     if (
@@ -414,7 +455,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     const turn = {
       id: turnId,
       threadId,
-      prompt,
+      prompt: promptStr,
+      ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       status: 'running',
       startedAt: now,
       events: [],
@@ -422,7 +464,9 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     const nextThread = {
       ...thread,
-      title: thread.title === '新对话' ? deriveTitle(prompt) : thread.title,
+      title: thread.title === '新对话'
+        ? deriveTitle(promptStr.trim() || `文件: ${normalizedAttachments[0]?.name || '附件'}`)
+        : thread.title,
       status: 'running',
       updatedAt: now,
     };
@@ -449,8 +493,9 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       provider.startTurn({
         thread: savedThread,
         turnId,
-        prompt,
+        prompt: promptStr,
         ...(Array.isArray(skills) && skills.length > 0 ? { skills } : {}),
+        ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
         ...(reviewTarget ? { reviewTarget } : {}),
         onProviderThreadId(providerThreadId) {
           if (!providerThreadId) return;
@@ -986,6 +1031,212 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return pickNativeDirectory({ initialPath });
   }
 
+  async function pickFiles({ initialPath = '' } = {}) {
+    return pickNativeFiles({ initialPath });
+  }
+
+  async function uploadFile({ name, base64, mimeType } = {}) {
+    return saveUploadedFile({ dataDir: resolvedDataDir, name, base64, mimeType });
+  }
+
+  async function searchWorkspaceFiles({ root = '', query = '' } = {}) {
+    const resolvedRoot = typeof root === 'string' && root.trim() ? resolve(root.trim()) : '';
+    if (!resolvedRoot) return { files: [] };
+    if (typeof provider.fuzzyFileSearch === 'function') {
+      const files = await provider.fuzzyFileSearch({ root: resolvedRoot, query }).catch(() => []);
+      if (files.length > 0 || !query) {
+        return { files };
+      }
+    }
+    return { files: searchWorkspaceFilesFallback({ root: resolvedRoot, query, limit: 20 }) };
+  }
+
+  function serializeSideChat(session) {
+    return {
+      threadId: session.threadId,
+      sideProviderThreadId: session.sideProviderThreadId,
+      forkedFromProviderThreadId: session.forkedFromProviderThreadId,
+      status: session.status,
+      turns: session.turns,
+    };
+  }
+
+  function getOrCreateSideChat(threadId) {
+    const key = threadId || '__draft__';
+    let session = sideChats.get(key);
+    if (!session) {
+      session = {
+        threadId: key,
+        sideProviderThreadId: null,
+        forkedFromProviderThreadId: null,
+        status: 'idle',
+        turns: [],
+        active: null,
+      };
+      sideChats.set(key, session);
+    }
+    return session;
+  }
+
+  function getSideChat(threadId) {
+    const session = getOrCreateSideChat(threadId);
+    return serializeSideChat(session);
+  }
+
+  async function startSideChatTurn(threadId, { prompt = '', attachments = [], cwd: fallbackCwd = '', model: fallbackModel = 'default', reasoningEffort: fallbackEffort = '' } = {}) {
+    const key = threadId || '__draft__';
+    const mainThread = key !== '__draft__' ? store.getThread(key) : null;
+    if (key !== '__draft__' && !mainThread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const normalizedAttachments = normalizeAttachmentsInput(attachments);
+    const promptStr = typeof prompt === 'string' ? prompt : '';
+    if (!promptStr.trim() && normalizedAttachments.length === 0) {
+      throw httpError(400, 'prompt is required', 'EMPTY_PROMPT');
+    }
+
+    if (typeof provider.startSideTurn !== 'function') {
+      throw httpError(501, '当前兼容模式不支持原生侧边聊天', 'UNSUPPORTED');
+    }
+
+    const session = getOrCreateSideChat(key);
+    if (session.status === 'running' || (session.active && !session.active.settled)) {
+      throw httpError(409, '侧边聊天正在回复中，请稍候或先中止', 'SIDE_CHAT_BUSY');
+    }
+
+    const turnId = randomUUID();
+    const now = Date.now();
+    const turn = {
+      id: turnId,
+      prompt: promptStr,
+      ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
+      status: 'running',
+      startedAt: now,
+      events: [],
+    };
+    session.turns.push(turn);
+    session.status = 'running';
+
+    const active = {
+      turnId,
+      providerTurnId: null,
+      settled: false,
+      lastError: null,
+    };
+    session.active = active;
+
+    bus.broadcast('side_chat_updated', serializeSideChat(session));
+
+    const finalizeSideTurn = (result = {}) => {
+      if (active.settled) return;
+      active.settled = true;
+      session.active = null;
+      const finishedAt = Date.now();
+      const status = result.status || 'completed';
+      turn.status = status;
+      turn.finishedAt = finishedAt;
+      if (result.error || active.lastError) {
+        turn.error = result.error || active.lastError;
+      }
+      session.status = status === 'failed' ? 'error' : 'idle';
+      bus.broadcast('side_chat_done', {
+        threadId: key,
+        turnId,
+        status,
+        finishedAt,
+        ...(turn.error ? { error: turn.error } : {}),
+      });
+      bus.broadcast('side_chat_updated', serializeSideChat(session));
+    };
+
+    const parentProviderThreadId = mainThread?.providerThreadId || null;
+    const effectiveCwd = mainThread?.cwd || fallbackCwd || store.listProjects()[0]?.rootPath || null;
+    const effectiveModel = mainThread?.model || fallbackModel || 'default';
+    const effectiveEffort = mainThread?.reasoningEffort || fallbackEffort || '';
+
+    Promise.resolve(
+      provider.startSideTurn({
+        parentProviderThreadId: session.sideProviderThreadId ? null : parentProviderThreadId,
+        sideProviderThreadId: session.sideProviderThreadId,
+        cwd: effectiveCwd,
+        model: effectiveModel,
+        reasoningEffort: effectiveEffort,
+        prompt: promptStr,
+        attachments: normalizedAttachments,
+        onSideProviderThreadId(sideId) {
+          if (!sideId) return;
+          session.sideProviderThreadId = sideId;
+          if (!session.forkedFromProviderThreadId && parentProviderThreadId) {
+            session.forkedFromProviderThreadId = parentProviderThreadId;
+          }
+          bus.broadcast('side_chat_updated', serializeSideChat(session));
+        },
+        onProviderTurnId(providerTurnId) {
+          if (providerTurnId && !active.settled) {
+            active.providerTurnId = providerTurnId;
+          }
+        },
+        onEvent(rawEvent) {
+          if (active.settled || !rawEvent) return;
+          const event = {
+            id: rawEvent.id || randomUUID(),
+            ts: rawEvent.ts ?? Date.now(),
+            ...rawEvent,
+          };
+          turn.events.push(event);
+          bus.broadcast('side_chat_event', { threadId: key, turnId, event });
+        },
+        onUsage(usage) {
+          if (!active.settled && usage) {
+            turn.usage = usage;
+          }
+        },
+        onDone(result) {
+          finalizeSideTurn(result);
+        },
+        onError(err) {
+          if (active.settled) return;
+          active.lastError = err?.message || String(err || 'Side chat error');
+        },
+      })
+    ).catch((err) => {
+      finalizeSideTurn({ status: 'failed', error: err?.message || String(err || 'Failed to start side chat') });
+    });
+
+    return { turnId, sideChat: serializeSideChat(session) };
+  }
+
+  async function abortSideChatTurn(threadId) {
+    const key = threadId || '__draft__';
+    const session = sideChats.get(key);
+    if (!session || !session.active || session.active.settled) {
+      return { ok: true };
+    }
+    await provider.abortSideTurn?.({
+      sideProviderThreadId: session.sideProviderThreadId,
+      providerTurnId: session.active.providerTurnId,
+    }).catch(() => {});
+    return { ok: true };
+  }
+
+  async function resetSideChat(threadId) {
+    const key = threadId || '__draft__';
+    const session = sideChats.get(key);
+    if (session) {
+      if (session.active && !session.active.settled) {
+        await abortSideChatTurn(key);
+      }
+      if (session.sideProviderThreadId) {
+        await provider.closeSideThread?.({ sideProviderThreadId: session.sideProviderThreadId }).catch(() => {});
+      }
+      sideChats.delete(key);
+    }
+    const fresh = serializeSideChat(getOrCreateSideChat(key));
+    bus.broadcast('side_chat_updated', fresh);
+    return fresh;
+  }
+
   async function listSkills({ cwd = '', forceReload = false } = {}) {
     const skills = typeof provider.listSkills === 'function'
       ? await provider.listSkills({ cwd, forceReload }).catch(() => [])
@@ -1039,6 +1290,13 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     bootstrap,
     browseDirectory,
     pickDirectory,
+    pickFiles,
+    uploadFile,
+    searchWorkspaceFiles,
+    getSideChat,
+    startSideChatTurn,
+    abortSideChatTurn,
+    resetSideChat,
     listSkills,
     listMcpServers,
     compactThread,
