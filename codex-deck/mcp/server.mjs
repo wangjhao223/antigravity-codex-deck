@@ -1,0 +1,624 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { startSidecar } from '../sidecars/codex-deck/main.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(__dirname, '..');
+const PUBLIC_DIR = join(PLUGIN_ROOT, 'sidecars', 'codex-deck', 'public');
+
+export const APP_RESOURCE_URI = 'ui://codex-deck/app.html';
+export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+
+function parseDataDirArg(argv = process.argv.slice(2)) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--data_dir=')) {
+      const val = arg.slice('--data_dir='.length).trim();
+      if (val) return val;
+    } else if (arg === '--data_dir' && argv[i + 1]) {
+      return argv[i + 1].trim();
+    }
+  }
+  return '';
+}
+
+function getRuntimeCandidates({ dataDir = '', env = process.env } = {}) {
+  const out = [];
+  const push = (p) => {
+    if (p && !out.includes(p)) out.push(p);
+  };
+  if (dataDir) {
+    push(join(dataDir, 'runtime.json'));
+  }
+  const appData = env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
+  push(join(appData, 'plugin_data', 'codex-deck', 'runtime.json'));
+  push(join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'codex-deck', 'runtime.json'));
+  return out;
+}
+
+function readSidecarRuntime(candidates) {
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (Number.isInteger(parsed?.port) && parsed.port > 0 && typeof parsed?.token === 'string') {
+        return {
+          port: parsed.port,
+          token: parsed.token,
+          origin: parsed.origin || `http://127.0.0.1:${parsed.port}`,
+          pid: parsed.pid || null,
+          source: file,
+        };
+      }
+    } catch {
+      // Ignore malformed or concurrently rotated runtime file.
+    }
+  }
+  return null;
+}
+
+function escapeInlineScript(code) {
+  return String(code).replace(/<\/script/gi, '<\\/script');
+}
+
+function escapeInlineStyle(css) {
+  return String(css).replace(/<\/style/gi, '<\\/style');
+}
+
+function buildMcpAppBridgeScript() {
+  return `
+(function () {
+  'use strict';
+
+  var PROTOCOL_VERSION = '2026-01-26';
+  var nextRpcId = 1;
+  var pending = new Map();
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    var root = document.documentElement;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') {
+      root.style.colorScheme = ctx.theme;
+      root.dataset.theme = ctx.theme;
+    }
+    var vars = ctx.styles && ctx.styles.variables;
+    if (!vars || typeof vars !== 'object') return;
+    for (var key in vars) {
+      if (Object.prototype.hasOwnProperty.call(vars, key) && typeof vars[key] === 'string') {
+        root.style.setProperty(key, vars[key]);
+      }
+    }
+    var map = [
+      ['--background', '--color-background-primary'],
+      ['--card', '--color-background-secondary'],
+      ['--secondary', '--color-background-tertiary'],
+      ['--foreground', '--color-text-primary'],
+      ['--muted-foreground', '--color-text-secondary'],
+      ['--border', '--color-border-primary'],
+      ['--card-border', '--color-border-secondary'],
+      ['--primary', '--color-text-info'],
+      ['--error', '--color-text-danger'],
+      ['--warning', '--color-text-warning'],
+      ['--success', '--color-text-success'],
+      ['--font-family', '--font-sans'],
+    ];
+    for (var i = 0; i < map.length; i++) {
+      var targetVar = map[i][0];
+      var srcVar = map[i][1];
+      if (typeof vars[srcVar] === 'string' && vars[srcVar]) {
+        root.style.setProperty(targetVar, vars[srcVar]);
+      }
+    }
+  }
+
+  window.addEventListener('message', function (event) {
+    var msg = event.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+    // Host -> App request (e.g., ping)
+    if (msg.method && msg.id !== undefined && msg.result === undefined && msg.error === undefined) {
+      if (msg.method === 'ping') {
+        window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, '*');
+      } else {
+        window.parent.postMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32601, message: 'Method not found: ' + msg.method },
+        }, '*');
+      }
+      return;
+    }
+
+    // Host -> App notification
+    if (msg.method && msg.id === undefined) {
+      if (msg.method === 'ui/notifications/host-context-changed' && msg.params) {
+        applyHostContext(msg.params);
+      }
+      return;
+    }
+
+    // Host -> App response
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      var entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message || 'MCP host RPC error'));
+      } else {
+        entry.resolve(msg.result);
+      }
+    }
+  });
+
+  function sendRpc(method, params, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var id = nextRpcId++;
+      var timer = setTimeout(function () {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error('MCP bridge timeout on ' + method));
+        }
+      }, timeoutMs || 190000);
+      pending.set(id, {
+        resolve: function (v) { clearTimeout(timer); resolve(v); },
+        reject: function (e) { clearTimeout(timer); reject(e); },
+      });
+      window.parent.postMessage({
+        jsonrpc: '2.0',
+        id: id,
+        method: method,
+        params: params || {},
+      }, '*');
+    });
+  }
+
+  function sendNotification(method, params) {
+    window.parent.postMessage({
+      jsonrpc: '2.0',
+      method: method,
+      params: params || {},
+    }, '*');
+  }
+
+  var bridgeReady = sendRpc('ui/initialize', {
+    appInfo: { name: 'Codex Deck', version: '0.1.0' },
+    appCapabilities: {},
+    protocolVersion: PROTOCOL_VERSION,
+  }, 15000).then(function (initRes) {
+    if (initRes && initRes.hostContext) {
+      applyHostContext(initRes.hostContext);
+    }
+    sendNotification('ui/notifications/initialized', {});
+    return initRes;
+  }).catch(function (err) {
+    var splash = document.getElementById('boot-splash');
+    if (splash) {
+      splash.textContent = 'Codex Deck MCP 握手失败：' + ((err && err.message) || String(err));
+    }
+    throw err;
+  });
+
+  async function mcpBridgeFetch(path, options) {
+    await bridgeReady;
+    var opts = options || {};
+    var method = (opts.method || 'GET').toUpperCase();
+    var body = undefined;
+    if (opts.body !== undefined) {
+      if (typeof opts.body === 'string') {
+        try { body = JSON.parse(opts.body); } catch { body = opts.body; }
+      } else {
+        body = opts.body;
+      }
+    }
+    var result = await sendRpc('tools/call', {
+      name: 'codex_deck_api',
+      arguments: {
+        method: method,
+        path: String(path || ''),
+        ...(body !== undefined ? { body: body } : {}),
+      },
+    });
+    var sc = (result && result.structuredContent) || null;
+    if (!sc) {
+      var fallbackText = '';
+      if (result && Array.isArray(result.content) && result.content[0] && typeof result.content[0].text === 'string') {
+        fallbackText = result.content[0].text;
+      }
+      var errStatus = result && result.isError ? 500 : 200;
+      return {
+        ok: errStatus >= 200 && errStatus < 300,
+        status: errStatus,
+        statusText: result && result.isError ? 'Error' : 'OK',
+        text: async function () { return fallbackText; },
+        json: async function () { return fallbackText ? JSON.parse(fallbackText) : null; },
+      };
+    }
+    var responseText = typeof sc.bodyText === 'string' ? sc.bodyText : JSON.stringify(sc.body ?? null);
+    var status = typeof sc.status === 'number' ? sc.status : 200;
+    return {
+      ok: status >= 200 && status < 300,
+      status: status,
+      statusText: sc.statusText || (status >= 200 && status < 300 ? 'OK' : 'Error'),
+      text: async function () { return responseText; },
+      json: async function () { return responseText ? JSON.parse(responseText) : null; },
+    };
+  }
+
+  window.sidecar = {
+    isMcpApp: true,
+    fetch: mcpBridgeFetch,
+    getWorkspaceUris: async function () { return []; },
+    onWorkspaceChange: function () { return function () {}; },
+  };
+})();
+`;
+}
+
+/**
+ * Build a single self-contained HTML document for the MCP App `ui://codex-deck/app.html` resource.
+ */
+export function buildSelfContainedAppHtml({ publicDir = PUBLIC_DIR } = {}) {
+  const css = escapeInlineStyle(readFileSync(join(publicDir, 'app.css'), 'utf8'));
+  const scripts = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'].map((file) => ({
+    file,
+    code: escapeInlineScript(readFileSync(join(publicDir, file), 'utf8')),
+  }));
+  const bridge = escapeInlineScript(buildMcpAppBridgeScript());
+
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="zh-CN">',
+    '<head>',
+    '  <meta charset="UTF-8">',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
+    '  <title>Codex Deck</title>',
+    `  <style>\n${css}\n  </style>`,
+    '</head>',
+    '<body>',
+    '  <div id="app" class="app-shell" data-layout="wide">',
+    '    <div id="boot-splash" class="boot-splash">正在加载 Codex Deck...</div>',
+    '  </div>',
+    '  <script>',
+    '    (function () {',
+    '      var showBootError = function (msg) {',
+    "        var el = document.getElementById('boot-splash');",
+    "        if (el) el.textContent = 'Codex Deck 启动失败：' + msg;",
+    '      };',
+    "      window.addEventListener('error', function (e) { showBootError((e && e.message) || '脚本执行错误'); });",
+    "      window.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; showBootError((r && r.message) || String(r || '未知错误')); });",
+    '    })();',
+    '  </script>',
+    `  <script>\n${bridge}\n  </script>`,
+    ...scripts.map((s) => `  <script data-module="${s.file}">\n${s.code}\n  </script>`),
+    '</body>',
+    '</html>',
+  ].join('\n');
+}
+
+/**
+ * Create the MCP protocol handler for Codex Deck's left-sidebar global entrypoint.
+ */
+export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env = process.env } = {}) {
+  const runtimeCandidates = getRuntimeCandidates({ dataDir, env });
+  let embeddedSidecar = null;
+  let embeddedBootPromise = null;
+
+  async function ensureBackendConnection() {
+    const discovered = readSidecarRuntime(runtimeCandidates);
+    if (discovered) {
+      return discovered;
+    }
+    if (embeddedSidecar) {
+      return {
+        port: embeddedSidecar.port,
+        token: embeddedSidecar.token,
+        origin: embeddedSidecar.origin,
+      };
+    }
+    if (!embeddedBootPromise) {
+      const token = randomUUID();
+      embeddedBootPromise = startSidecar({
+        env: {
+          ...env,
+          ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+          ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
+        },
+      })
+        .then((rt) => {
+          embeddedSidecar = { ...rt, token };
+          return { port: rt.port, token, origin: rt.origin };
+        })
+        .finally(() => {
+          embeddedBootPromise = null;
+        });
+    }
+    return embeddedBootPromise;
+  }
+
+  async function proxySidecarApi({ method = 'GET', path = '', body } = {}) {
+    if (typeof path !== 'string' || !path.startsWith('/api/') || path.startsWith('//') || path.includes('://')) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Invalid API path: must start with /api/' }],
+        structuredContent: {
+          status: 400,
+          statusText: 'Bad Request',
+          bodyText: JSON.stringify({ error: 'Invalid API path' }),
+        },
+      };
+    }
+
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const allowedMethods = new Set(['GET', 'POST', 'PATCH', 'DELETE']);
+    if (!allowedMethods.has(upperMethod)) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Unsupported method: ${upperMethod}` }],
+        structuredContent: {
+          status: 405,
+          statusText: 'Method Not Allowed',
+          bodyText: JSON.stringify({ error: `Unsupported method: ${upperMethod}` }),
+        },
+      };
+    }
+
+    const doFetch = async (conn) => {
+      const headers = { 'x-sidecar-token': conn.token };
+      const init = { method: upperMethod, headers };
+      if (body !== undefined && upperMethod !== 'GET') {
+        headers['Content-Type'] = 'application/json';
+        init.body = typeof body === 'string' ? body : JSON.stringify(body);
+      }
+      const res = await fetch(`${conn.origin}${path}`, init);
+      const bodyText = await res.text();
+      return {
+        content: [{ type: 'text', text: `${upperMethod} ${path} -> ${res.status}` }],
+        structuredContent: {
+          status: res.status,
+          statusText: res.statusText,
+          bodyText,
+        },
+      };
+    };
+
+    try {
+      const conn = await ensureBackendConnection();
+      try {
+        return await doFetch(conn);
+      } catch (firstErr) {
+        // Stale runtime.json? Retry once against embedded fallback or refreshed runtime.json.
+        const refreshed = readSidecarRuntime(runtimeCandidates);
+        if (refreshed && refreshed.port !== conn.port) {
+          return await doFetch(refreshed);
+        }
+        if (!embeddedSidecar) {
+          const token = randomUUID();
+          const rt = await startSidecar({
+            env: {
+              ...env,
+              ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+              ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
+            },
+          });
+          embeddedSidecar = { ...rt, token };
+          return await doFetch({ port: rt.port, token, origin: rt.origin });
+        }
+        throw firstErr;
+      }
+    } catch (err) {
+      const message = err?.message || '无法连接 Codex Deck 后台服务';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: {
+          status: 503,
+          statusText: 'Service Unavailable',
+          bodyText: JSON.stringify({ error: message }),
+        },
+      };
+    }
+  }
+
+  async function handleRequest(msg) {
+    const { method, params } = msg || {};
+
+    switch (method) {
+      case 'initialize':
+        return {
+          protocolVersion: params?.protocolVersion || '2025-06-18',
+          capabilities: {
+            tools: {},
+            resources: {},
+          },
+          serverInfo: {
+            name: 'codex-deck',
+            version: '0.1.0',
+          },
+        };
+
+      case 'ping':
+        return {};
+
+      case 'tools/list':
+        return {
+          tools: [
+            {
+              name: 'open_codex_deck',
+              title: 'Codex Deck',
+              description: 'Open the full-page Codex Deck workspace for direct local Codex CLI threads.',
+              inputSchema: {
+                type: 'object',
+                properties: {},
+                additionalProperties: true,
+              },
+              _meta: {
+                ui: {
+                  resourceUri: APP_RESOURCE_URI,
+                  visibility: ['app'],
+                },
+                'com.google.antigravity/ui': {
+                  entrypoints: [
+                    { type: 'global', title: 'Codex Deck' },
+                  ],
+                },
+              },
+            },
+            {
+              name: 'codex_deck_api',
+              title: 'Codex Deck API Bridge',
+              description: 'App-only bridge forwarding authenticated requests to the local Codex Deck backend.',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  method: { type: 'string' },
+                  path: { type: 'string' },
+                  body: {},
+                },
+                required: ['path'],
+                additionalProperties: false,
+              },
+              _meta: {
+                ui: {
+                  visibility: ['app'],
+                },
+              },
+            },
+          ],
+        };
+
+      case 'tools/call': {
+        const name = params?.name;
+        const args = params?.arguments || {};
+        if (name === 'open_codex_deck') {
+          return {
+            content: [{ type: 'text', text: 'Codex Deck ready.' }],
+            structuredContent: { ready: true },
+          };
+        }
+        if (name === 'codex_deck_api') {
+          return proxySidecarApi(args);
+        }
+        const err = new Error(`Unknown tool: ${name}`);
+        err.rpcCode = -32602;
+        throw err;
+      }
+
+      case 'resources/list':
+        return {
+          resources: [
+            {
+              uri: APP_RESOURCE_URI,
+              name: 'Codex Deck',
+              description: 'Standalone local Codex CLI workspace UI.',
+              mimeType: APP_MIME_TYPE,
+              _meta: {
+                ui: {
+                  prefersBorder: false,
+                },
+              },
+            },
+          ],
+        };
+
+      case 'resources/read': {
+        const uri = params?.uri;
+        if (uri !== APP_RESOURCE_URI) {
+          const err = new Error(`Unknown resource URI: ${uri}`);
+          err.rpcCode = -32602;
+          throw err;
+        }
+        const html = buildSelfContainedAppHtml({ publicDir });
+        return {
+          contents: [
+            {
+              uri: APP_RESOURCE_URI,
+              mimeType: APP_MIME_TYPE,
+              text: html,
+              _meta: {
+                ui: {
+                  prefersBorder: false,
+                },
+              },
+            },
+          ],
+        };
+      }
+
+      default: {
+        const err = new Error(`Method not found: ${method}`);
+        err.rpcCode = -32601;
+        throw err;
+      }
+    }
+  }
+
+  async function shutdown() {
+    if (embeddedSidecar) {
+      const rt = embeddedSidecar;
+      embeddedSidecar = null;
+      try { await rt.close(); } catch {}
+      try { await rt.orchestrator.shutdown(); } catch {}
+    }
+  }
+
+  return {
+    handleRequest,
+    shutdown,
+  };
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  return resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+}
+
+if (isDirectRun()) {
+  const dataDir = parseDataDirArg();
+  const handler = createMcpAppHandler({ dataDir });
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  const writeMsg = (obj) => {
+    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+
+  rl.on('line', async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+
+    // Ignore notifications without id (e.g. notifications/initialized)
+    if (msg.id === undefined || msg.id === null) {
+      return;
+    }
+
+    try {
+      const result = await handler.handleRequest(msg);
+      writeMsg({ jsonrpc: '2.0', id: msg.id, result });
+    } catch (err) {
+      writeMsg({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: err?.rpcCode || -32603,
+          message: err?.message || 'Internal error',
+        },
+      });
+    }
+  });
+
+  const cleanExit = async () => {
+    await handler.shutdown();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => { void cleanExit(); });
+  process.on('SIGTERM', () => { void cleanExit(); });
+  process.stdin.on('end', () => { void cleanExit(); });
+}

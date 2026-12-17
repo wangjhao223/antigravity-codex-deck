@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Codex Deck</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/app.css?v=10">
+</head>
+<body>
+  <div id="app" class="app-shell" data-layout="wide">
+    <div id="boot-splash" class="boot-splash">正在加载 Codex Deck...</div>
+  </div>
+  <script>
+    (function () {
+      var showBootError = function (msg) {
+        var el = document.getElementById('boot-splash');
+        if (el) {
+          el.textContent = 'Codex Deck 启动失败：' + msg;
+        }
+      };
+      window.addEventListener('error', function (e) {
+        showBootError((e && e.message) || '脚本加载或执行错误');
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var reason = e && e.reason;
+        showBootError((reason && reason.message) || String(reason || '未知异步错误'));
+      });
+    })();
+  </script>
+  <script src="/markdown.js?v=10"></script>
+  <script src="/diff.js?v=10"></script>
+  <script src="/state.js?v=10"></script>
+  <script src="/api.js?v=10"></script>
+  <script src="/app.js?v=10"></script>
+</body>
+</html>

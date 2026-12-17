@@ -1,0 +1,1061 @@
+import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { basename, isAbsolute, resolve } from 'node:path';
+import {
+  createThreadWorktree,
+  getWorktreeDiff,
+  inspectGitRepo,
+  mergeThreadWorktree,
+  removeThreadWorktree,
+} from './worktree.mjs';
+import { browseDirectory as browseFsDirectory, pickNativeDirectory } from './fs-picker.mjs';
+
+const VALID_PERMISSION_MODES = new Set([
+  'read-only',
+  'supervised',
+  'workspace-write',
+  'full-access',
+]);
+const VALID_WORKSPACE_MODES = new Set(['direct', 'worktree']);
+const DELTA_EVENT_TYPES = new Set(['text_delta', 'thinking_delta', 'command_output']);
+
+function httpError(statusCode, message, code) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  return err;
+}
+
+function deriveTitle(text) {
+  const singleLine = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!singleLine) return '新对话';
+  return singleLine.slice(0, 48);
+}
+
+function assertExistingDirectory(dirPath) {
+  let stat;
+  try {
+    stat = statSync(dirPath);
+  } catch {
+    throw httpError(400, `Directory does not exist: ${dirPath}`, 'PATH_NOT_FOUND');
+  }
+  if (!stat.isDirectory()) {
+    throw httpError(400, `Path is not a directory: ${dirPath}`, 'NOT_A_DIRECTORY');
+  }
+}
+
+export function createOrchestrator({ store, bus, provider, dataDir }) {
+  const resolvedDataDir = dataDir ?? store.getDataDir();
+  const activeTurns = new Map();
+  const pendingApprovals = new Map();
+  let shutdownPromise = null;
+
+  function clearTurnApprovals(turnId) {
+    for (const [approvalId, approval] of pendingApprovals.entries()) {
+      if (approval.turnId === turnId) {
+        pendingApprovals.delete(approvalId);
+      }
+    }
+  }
+
+  function clearThreadApprovals(threadId) {
+    for (const [approvalId, approval] of pendingApprovals.entries()) {
+      if (approval.threadId === threadId) {
+        pendingApprovals.delete(approvalId);
+      }
+    }
+  }
+
+  function countRemainingTurnApprovals(turnId) {
+    let count = 0;
+    for (const approval of pendingApprovals.values()) {
+      if (approval.turnId === turnId) count += 1;
+    }
+    return count;
+  }
+
+  function finalizeTurn(threadId, turnId, { status = 'completed', error, usage } = {}) {
+    const active = activeTurns.get(threadId);
+    if (!active || active.turnId !== turnId || active.settled) {
+      return;
+    }
+
+    active.settled = true;
+    activeTurns.delete(threadId);
+    clearTurnApprovals(turnId);
+
+    let finalStatus = status;
+    if (finalStatus === 'interrupted') {
+      finalStatus = 'aborted';
+    } else if (active.abortRequested && finalStatus !== 'completed') {
+      finalStatus = 'aborted';
+    }
+    if (!['completed', 'aborted', 'failed'].includes(finalStatus)) {
+      finalStatus = 'completed';
+    }
+
+    const resolvedError = error || (finalStatus === 'failed' ? active.lastError : undefined);
+    const finishedAt = Date.now();
+    const updatedTurn = store.updateTurn(
+      threadId,
+      turnId,
+      (t) => {
+        t.status = finalStatus;
+        t.finishedAt = finishedAt;
+        if (resolvedError) t.error = resolvedError;
+        if (usage) t.usage = usage;
+      },
+      { defer: false }
+    );
+
+    const thread = store.getThread(threadId);
+    let updatedThread = thread;
+    if (thread) {
+      thread.status = finalStatus === 'failed' ? 'error' : 'idle';
+      thread.updatedAt = finishedAt;
+      updatedThread = store.saveThread(thread);
+    }
+
+    bus.broadcast('turn_updated', {
+      threadId,
+      turnId,
+      status: finalStatus,
+      usage: updatedTurn?.usage,
+      finishedAt,
+      ...(resolvedError ? { error: resolvedError } : {}),
+    });
+
+    if (updatedThread) {
+      bus.broadcast('thread_updated', { thread: updatedThread });
+    }
+  }
+
+  async function bootstrap() {
+    const [codex, models] = await Promise.all([
+      Promise.resolve(provider.getStatus()).catch((err) => ({
+        available: false,
+        mode: 'unavailable',
+        error: err?.message || String(err),
+      })),
+      Promise.resolve(provider.listModels()).catch(() => []),
+    ]);
+
+    return {
+      codex,
+      models: Array.isArray(models) ? models : [],
+      projects: store.listProjects(),
+      threads: store.listThreads(),
+      pendingApprovals: Array.from(pendingApprovals.values()),
+    };
+  }
+
+  async function addProject({ rootPath, name } = {}) {
+    if (typeof rootPath !== 'string' || !rootPath.trim()) {
+      throw httpError(400, 'rootPath is required', 'INVALID_PATH');
+    }
+    const rawPath = rootPath.trim();
+    if (!isAbsolute(rawPath)) {
+      throw httpError(400, 'rootPath must be an absolute path', 'INVALID_PATH');
+    }
+    const resolvedRoot = resolve(rawPath);
+    assertExistingDirectory(resolvedRoot);
+
+    const gitInfo = await inspectGitRepo(resolvedRoot);
+    const now = Date.now();
+    const existing = store
+      .listProjects()
+      .find((p) => resolve(p.rootPath) === resolvedRoot);
+
+    let project;
+    if (existing) {
+      project = store.addProject({
+        ...existing,
+        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
+        rootPath: resolvedRoot,
+        isGitRepo: gitInfo.isGitRepo,
+        hasCommits: gitInfo.hasCommits,
+        defaultBranch: gitInfo.defaultBranch ?? undefined,
+        headBranch: gitInfo.headBranch ?? undefined,
+        lastUsedAt: now,
+      });
+    } else {
+      project = store.addProject({
+        id: randomUUID(),
+        name:
+          (typeof name === 'string' && name.trim()) ||
+          basename(resolvedRoot) ||
+          resolvedRoot,
+        rootPath: resolvedRoot,
+        isGitRepo: gitInfo.isGitRepo,
+        hasCommits: gitInfo.hasCommits,
+        defaultBranch: gitInfo.defaultBranch ?? undefined,
+        headBranch: gitInfo.headBranch ?? undefined,
+        createdAt: now,
+        lastUsedAt: now,
+      });
+    }
+
+    bus.broadcast('project_updated', { projects: store.listProjects() });
+    return project;
+  }
+
+  async function removeProject(id) {
+    const existing = store.getProject(id);
+    if (!existing) {
+      throw httpError(404, 'Project not found', 'PROJECT_NOT_FOUND');
+    }
+    store.removeProject(id);
+    bus.broadcast('project_updated', { projects: store.listProjects() });
+    return { ok: true };
+  }
+
+  async function createThread({
+    projectId,
+    title,
+    model = 'default',
+    reasoningEffort = '',
+    permissionMode = 'supervised',
+    workspaceMode = 'direct',
+    initialPrompt,
+  } = {}) {
+    const project = store.getProject(projectId);
+    if (!project) {
+      throw httpError(404, 'Project not found', 'PROJECT_NOT_FOUND');
+    }
+
+    const resolvedPermissionMode = permissionMode || 'supervised';
+    if (!VALID_PERMISSION_MODES.has(resolvedPermissionMode)) {
+      throw httpError(400, `Invalid permissionMode: ${permissionMode}`, 'INVALID_PERMISSION_MODE');
+    }
+
+    const resolvedWorkspaceMode = workspaceMode || 'direct';
+    if (!VALID_WORKSPACE_MODES.has(resolvedWorkspaceMode)) {
+      throw httpError(400, `Invalid workspaceMode: ${workspaceMode}`, 'INVALID_WORKSPACE_MODE');
+    }
+
+    const threadId = randomUUID();
+    let cwd = project.rootPath;
+    let worktreePath;
+    let worktreeBranch;
+
+    if (resolvedWorkspaceMode === 'worktree') {
+      const wt = await createThreadWorktree({
+        projectRootPath: project.rootPath,
+        threadId,
+        dataDir: resolvedDataDir,
+      });
+      cwd = wt.worktreePath;
+      worktreePath = wt.worktreePath;
+      worktreeBranch = wt.branch;
+    }
+
+    const promptText = typeof initialPrompt === 'string' ? initialPrompt : '';
+    const hasInitialPrompt = promptText.trim().length > 0;
+    const derivedTitle =
+      typeof title === 'string' && title.trim()
+        ? title.trim()
+        : hasInitialPrompt
+          ? deriveTitle(promptText)
+          : '新对话';
+
+    const now = Date.now();
+    const thread = store.saveThread({
+      id: threadId,
+      projectId: project.id,
+      title: derivedTitle,
+      providerId: provider.id || 'codex',
+      model: typeof model === 'string' && model.trim() ? model.trim() : 'default',
+      reasoningEffort: typeof reasoningEffort === 'string' ? reasoningEffort.trim() : '',
+      permissionMode: resolvedPermissionMode,
+      workspaceMode: resolvedWorkspaceMode,
+      cwd,
+      ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
+      status: 'idle',
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    store.touchProject(project.id);
+    bus.broadcast('thread_updated', { thread });
+
+    if (hasInitialPrompt) {
+      const { turnId } = await startTurn(thread.id, { prompt: promptText });
+      return { thread: store.getThread(thread.id), turnId };
+    }
+
+    return { thread };
+  }
+
+  function getThreadDetail(id) {
+    const thread = store.getThread(id);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    const turns = store.getTurns(id);
+    const threadApprovals = Array.from(pendingApprovals.values()).filter(
+      (a) => a.threadId === id
+    );
+    return { thread, turns, pendingApprovals: threadApprovals };
+  }
+
+  function updateThread(id, patch = {}) {
+    const existing = store.getThread(id);
+    if (!existing) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const next = { ...existing };
+
+    if (patch.title !== undefined) {
+      if (typeof patch.title !== 'string' || !patch.title.trim()) {
+        throw httpError(400, 'title must be a non-empty string', 'INVALID_TITLE');
+      }
+      next.title = patch.title.trim();
+    }
+
+    if (patch.archived !== undefined) {
+      if (typeof patch.archived !== 'boolean') {
+        throw httpError(400, 'archived must be a boolean', 'INVALID_ARCHIVED');
+      }
+      next.archived = patch.archived;
+    }
+
+    if (patch.model !== undefined) {
+      if (typeof patch.model !== 'string') {
+        throw httpError(400, 'model must be a string', 'INVALID_MODEL');
+      }
+      next.model = patch.model.trim() || 'default';
+    }
+
+    if (patch.reasoningEffort !== undefined) {
+      if (typeof patch.reasoningEffort !== 'string') {
+        throw httpError(400, 'reasoningEffort must be a string', 'INVALID_REASONING_EFFORT');
+      }
+      next.reasoningEffort = patch.reasoningEffort.trim();
+    }
+
+    if (patch.permissionMode !== undefined) {
+      if (!VALID_PERMISSION_MODES.has(patch.permissionMode)) {
+        throw httpError(
+          400,
+          `Invalid permissionMode: ${patch.permissionMode}`,
+          'INVALID_PERMISSION_MODE'
+        );
+      }
+      next.permissionMode = patch.permissionMode;
+    }
+
+    next.updatedAt = Date.now();
+    const updated = store.saveThread(next);
+    bus.broadcast('thread_updated', { thread: updated });
+    return updated;
+  }
+
+  async function deleteThread(id, { removeWorktree = false } = {}) {
+    const existing = store.getThread(id);
+    if (!existing) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const active = activeTurns.get(id);
+    if (active && !active.settled) {
+      active.abortRequested = true;
+      active.settled = true;
+      activeTurns.delete(id);
+      try {
+        await provider.abortTurn({
+          thread: existing,
+          providerTurnId: active.providerTurnId,
+        });
+      } catch {
+        // Best-effort abort before deletion.
+      }
+    }
+
+    clearThreadApprovals(id);
+
+    if (removeWorktree && existing.workspaceMode === 'worktree' && existing.worktreePath) {
+      const project = store.getProject(existing.projectId);
+      if (project) {
+        await removeThreadWorktree({
+          projectRootPath: project.rootPath,
+          worktreePath: existing.worktreePath,
+          branch: existing.worktreeBranch,
+        }).catch(() => {});
+      }
+    }
+
+    store.deleteThread(id);
+    bus.broadcast('thread_deleted', { threadId: id });
+    return { ok: true };
+  }
+
+  async function startTurn(threadId, { prompt, skills, reviewTarget } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      throw httpError(400, 'prompt is required', 'EMPTY_PROMPT');
+    }
+
+    if (
+      activeTurns.has(threadId) ||
+      thread.status === 'running' ||
+      thread.status === 'waiting_approval'
+    ) {
+      throw httpError(409, 'Thread already has a turn in progress', 'THREAD_BUSY');
+    }
+
+    const turnId = randomUUID();
+    const now = Date.now();
+    const turn = {
+      id: turnId,
+      threadId,
+      prompt,
+      status: 'running',
+      startedAt: now,
+      events: [],
+    };
+
+    const nextThread = {
+      ...thread,
+      title: thread.title === '新对话' ? deriveTitle(prompt) : thread.title,
+      status: 'running',
+      updatedAt: now,
+    };
+
+    const savedThread = store.saveThread(nextThread);
+    store.touchProject(thread.projectId);
+    const savedTurn = store.appendTurn(threadId, turn);
+
+    const active = {
+      threadId,
+      turnId,
+      providerTurnId: null,
+      abortRequested: false,
+      startCompleted: false,
+      settled: false,
+      lastError: null,
+    };
+    activeTurns.set(threadId, active);
+
+    bus.broadcast('turn_started', { threadId, turn: savedTurn });
+    bus.broadcast('thread_updated', { thread: savedThread });
+
+    const invokeProvider = () =>
+      provider.startTurn({
+        thread: savedThread,
+        turnId,
+        prompt,
+        ...(Array.isArray(skills) && skills.length > 0 ? { skills } : {}),
+        ...(reviewTarget ? { reviewTarget } : {}),
+        onProviderThreadId(providerThreadId) {
+          if (!providerThreadId) return;
+          const latest = store.getThread(threadId);
+          if (!latest) return;
+          latest.providerThreadId = providerThreadId;
+          latest.updatedAt = Date.now();
+          const updated = store.saveThread(latest);
+          bus.broadcast('thread_updated', { thread: updated });
+        },
+        onProviderTurnId(providerTurnId) {
+          if (!providerTurnId || active.settled) return;
+          active.providerTurnId = providerTurnId;
+          if (active.abortRequested) {
+            const latest = store.getThread(threadId) || savedThread;
+            Promise.resolve(
+              provider.abortTurn({ thread: latest, providerTurnId })
+            ).catch(() => {});
+          }
+        },
+        onEvent(rawEvent) {
+          if (active.settled || !rawEvent) return;
+          const event = {
+            id: rawEvent.id || randomUUID(),
+            ts: rawEvent.ts ?? Date.now(),
+            ...rawEvent,
+          };
+          const defer = DELTA_EVENT_TYPES.has(event.type);
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              if (!Array.isArray(t.events)) t.events = [];
+              t.events.push(event);
+            },
+            { defer }
+          );
+          bus.broadcast('turn_event', { threadId, turnId, event });
+        },
+        onUsage(usage) {
+          if (active.settled || !usage) return;
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              t.usage = usage;
+            },
+            { defer: true }
+          );
+        },
+        onApprovalRequest(req) {
+          if (active.settled || !req) return;
+          const approvalId = req.approvalId || randomUUID();
+          const nowTs = Date.now();
+          const approval = {
+            approvalId,
+            threadId,
+            turnId,
+            kind: req.kind || 'command',
+            summary: req.summary || 'Approval required',
+            detail: req.detail ?? null,
+            createdAt: nowTs,
+          };
+          pendingApprovals.set(approvalId, approval);
+
+          const event = {
+            id: randomUUID(),
+            ts: nowTs,
+            type: 'approval_request',
+            approvalId,
+            kind: approval.kind,
+            summary: approval.summary,
+            detail: approval.detail,
+          };
+
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              t.status = 'waiting_approval';
+              if (!Array.isArray(t.events)) t.events = [];
+              t.events.push(event);
+            },
+            { defer: false }
+          );
+
+          const latest = store.getThread(threadId);
+          let updatedThread = latest;
+          if (latest) {
+            latest.status = 'waiting_approval';
+            latest.updatedAt = nowTs;
+            updatedThread = store.saveThread(latest);
+          }
+
+          bus.broadcast('approval_requested', approval);
+          bus.broadcast('turn_event', { threadId, turnId, event });
+          if (updatedThread) {
+            bus.broadcast('thread_updated', { thread: updatedThread });
+          }
+        },
+        onApprovalResolved({ approvalId, decision = 'external' } = {}) {
+          if (!approvalId) return;
+          const approval = pendingApprovals.get(approvalId);
+          if (!approval) return;
+          pendingApprovals.delete(approvalId);
+
+          const nowTs = Date.now();
+          const event = {
+            id: randomUUID(),
+            ts: nowTs,
+            type: 'approval_resolved',
+            approvalId,
+            decision,
+          };
+
+          const stillWaiting = countRemainingTurnApprovals(approval.turnId) > 0;
+          const isStillActiveTurn = !active.settled && active.turnId === approval.turnId;
+
+          store.updateTurn(
+            approval.threadId,
+            approval.turnId,
+            (t) => {
+              if (!Array.isArray(t.events)) t.events = [];
+              t.events.push(event);
+              if (isStillActiveTurn && !stillWaiting) {
+                t.status = 'running';
+              }
+            },
+            { defer: false }
+          );
+
+          const latest = store.getThread(approval.threadId);
+          let updatedThread = latest;
+          if (latest && isStillActiveTurn && !stillWaiting) {
+            latest.status = 'running';
+            latest.updatedAt = nowTs;
+            updatedThread = store.saveThread(latest);
+          }
+
+          bus.broadcast('approval_resolved', {
+            approvalId,
+            threadId: approval.threadId,
+            turnId: approval.turnId,
+            decision,
+          });
+          bus.broadcast('turn_event', { threadId: approval.threadId, turnId: approval.turnId, event });
+          if (updatedThread) {
+            bus.broadcast('thread_updated', { thread: updatedThread });
+          }
+        },
+        onDone(result = {}) {
+          finalizeTurn(threadId, turnId, result);
+        },
+        onError(err) {
+          if (active.settled) return;
+          const message = err?.message || String(err || 'Provider error');
+          active.lastError = message;
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              t.error = message;
+            },
+            { defer: true }
+          );
+        },
+      });
+
+    try {
+      Promise.resolve(invokeProvider())
+        .then(async () => {
+          active.startCompleted = true;
+          if (active.abortRequested && !active.settled) {
+            const latest = store.getThread(threadId) || savedThread;
+            const res = await provider
+              .abortTurn({ thread: latest, providerTurnId: active.providerTurnId })
+              .catch(() => ({ ok: false }));
+            if (!active.settled && res?.ok === false) {
+              finalizeTurn(threadId, turnId, { status: 'aborted' });
+            }
+          }
+        })
+        .catch((err) => {
+          active.startCompleted = true;
+          const message = err?.message || String(err || 'Failed to start turn');
+          finalizeTurn(threadId, turnId, { status: 'failed', error: message });
+        });
+    } catch (err) {
+      active.startCompleted = true;
+      const message = err?.message || String(err || 'Failed to start turn');
+      finalizeTurn(threadId, turnId, { status: 'failed', error: message });
+    }
+
+    return { turnId, turn: savedTurn };
+  }
+
+  async function steerTurn(threadId, { text } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (typeof text !== 'string' || !text.trim()) {
+      throw httpError(400, 'text is required', 'EMPTY_STEER_TEXT');
+    }
+
+    const active = activeTurns.get(threadId);
+    if (!active || active.settled) {
+      throw httpError(409, 'Thread has no active running turn', 'NO_ACTIVE_TURN');
+    }
+
+    try {
+      await provider.steerTurn({
+        thread,
+        providerTurnId: active.providerTurnId,
+        text: text.trim(),
+      });
+    } catch (err) {
+      if (!err.statusCode && /not supported|unsupported|fallback/i.test(err.message || '')) {
+        err.statusCode = 501;
+      }
+      throw err;
+    }
+
+    const event = {
+      id: randomUUID(),
+      ts: Date.now(),
+      type: 'status',
+      message: `已发送纠偏指令: ${text.trim()}`,
+    };
+
+    store.updateTurn(
+      threadId,
+      active.turnId,
+      (t) => {
+        if (!Array.isArray(t.events)) t.events = [];
+        t.events.push(event);
+      },
+      { defer: false }
+    );
+    bus.broadcast('turn_event', { threadId, turnId: active.turnId, event });
+    return { ok: true };
+  }
+
+  async function abortTurn(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const active = activeTurns.get(threadId);
+    if (!active || active.settled) {
+      return { ok: true };
+    }
+
+    active.abortRequested = true;
+    const res = await provider.abortTurn({
+      thread,
+      providerTurnId: active.providerTurnId,
+    });
+    if (active.startCompleted && !active.settled && res?.ok === false) {
+      finalizeTurn(threadId, active.turnId, { status: 'aborted' });
+    }
+    return { ok: true };
+  }
+
+  function summarizeResolvedAnswers(approval, decision, { answers, content } = {}) {
+    if (decision !== 'allow') return null;
+    if (approval.kind === 'user_input' && answers && typeof answers === 'object') {
+      const questions = Array.isArray(approval.detail?.questions) ? approval.detail.questions : [];
+      const qMap = new Map(questions.map((q) => [q.id, q]));
+      const parts = [];
+      for (const [qId, rawVal] of Object.entries(answers)) {
+        const q = qMap.get(qId);
+        const list = Array.isArray(rawVal)
+          ? rawVal.map((v) => String(v)).filter(Boolean)
+          : rawVal && typeof rawVal === 'object' && Array.isArray(rawVal.answers)
+            ? rawVal.answers.map((v) => String(v)).filter(Boolean)
+            : rawVal !== undefined && rawVal !== null && String(rawVal).length > 0
+              ? [String(rawVal)]
+              : [];
+        if (list.length === 0) continue;
+        const displayVal = q?.isSecret ? '••••••' : list.join(', ');
+        const label = q?.header || q?.question || qId;
+        parts.push(questions.length > 1 ? `${label}: ${displayVal}` : displayVal);
+      }
+      return parts.length > 0 ? parts.join(' · ') : null;
+    }
+    if (approval.kind === 'elicitation' && content && typeof content === 'object') {
+      const entries = Object.entries(content)
+        .filter(([, v]) => v !== undefined && v !== null && String(v).length > 0)
+        .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+      return entries.length > 0 ? entries.join(' · ') : null;
+    }
+    return null;
+  }
+
+  async function resolveApproval(approvalId, body = {}) {
+    const rawDecision = body?.decision;
+    const decision =
+      rawDecision === 'submit'
+        ? 'allow'
+        : rawDecision === 'cancel'
+          ? 'deny'
+          : rawDecision;
+    if (decision !== 'allow' && decision !== 'deny') {
+      throw httpError(400, "decision must be 'allow' or 'deny'", 'INVALID_DECISION');
+    }
+
+    const approval = pendingApprovals.get(approvalId);
+    if (!approval) {
+      throw httpError(404, 'Pending approval not found', 'APPROVAL_NOT_FOUND');
+    }
+
+    const responsePayload = {};
+    if (body?.answers && typeof body.answers === 'object') {
+      responsePayload.answers = body.answers;
+    }
+    if (body && 'content' in body) {
+      responsePayload.content = body.content;
+    }
+
+    const handled = await provider.respondApproval(approvalId, decision, responsePayload);
+    if (handled === false) {
+      pendingApprovals.delete(approvalId);
+      throw httpError(409, 'Approval request is no longer active', 'APPROVAL_EXPIRED');
+    }
+
+    pendingApprovals.delete(approvalId);
+    const now = Date.now();
+    const answerSummary = summarizeResolvedAnswers(approval, decision, responsePayload);
+    const event = {
+      id: randomUUID(),
+      ts: now,
+      type: 'approval_resolved',
+      approvalId,
+      decision,
+      ...(answerSummary ? { answerSummary } : {}),
+    };
+
+    const stillWaiting = countRemainingTurnApprovals(approval.turnId) > 0;
+    const active = activeTurns.get(approval.threadId);
+    const isStillActiveTurn = Boolean(active && active.turnId === approval.turnId && !active.settled);
+
+    store.updateTurn(
+      approval.threadId,
+      approval.turnId,
+      (t) => {
+        if (!Array.isArray(t.events)) t.events = [];
+        t.events.push(event);
+        if (isStillActiveTurn && !stillWaiting) {
+          t.status = 'running';
+        }
+      },
+      { defer: false }
+    );
+
+    const thread = store.getThread(approval.threadId);
+    let updatedThread = thread;
+    if (thread && isStillActiveTurn && !stillWaiting) {
+      thread.status = 'running';
+      thread.updatedAt = now;
+      updatedThread = store.saveThread(thread);
+    }
+
+    bus.broadcast('approval_resolved', {
+      approvalId,
+      threadId: approval.threadId,
+      turnId: approval.turnId,
+      decision,
+      ...(answerSummary ? { answerSummary } : {}),
+    });
+    bus.broadcast('turn_event', {
+      threadId: approval.threadId,
+      turnId: approval.turnId,
+      event,
+    });
+    if (updatedThread) {
+      bus.broadcast('thread_updated', { thread: updatedThread });
+    }
+
+    return { ok: true, approvalId, decision, ...(answerSummary ? { answerSummary } : {}) };
+  }
+
+  async function getThreadDiff(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    return getWorktreeDiff(thread.cwd);
+  }
+
+  async function mergeWorktree(threadId, { mode = 'merge', cleanup = false } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (thread.workspaceMode !== 'worktree' || !thread.worktreePath || !thread.worktreeBranch) {
+      throw httpError(400, 'Thread is not using a git worktree', 'NOT_WORKTREE_THREAD');
+    }
+    if (activeTurns.has(threadId)) {
+      throw httpError(409, 'Cannot merge worktree while turn is running', 'THREAD_BUSY');
+    }
+
+    const project = store.getProject(thread.projectId);
+    if (!project) {
+      throw httpError(404, 'Project not found', 'PROJECT_NOT_FOUND');
+    }
+
+    const result = await mergeThreadWorktree({
+      projectRootPath: project.rootPath,
+      worktreePath: thread.worktreePath,
+      branch: thread.worktreeBranch,
+      mode,
+    });
+
+    if (result.ok && cleanup) {
+      const cleanRes = await removeThreadWorktree({
+        projectRootPath: project.rootPath,
+        worktreePath: thread.worktreePath,
+        branch: thread.worktreeBranch,
+      });
+      if (cleanRes.ok) {
+        const nextThread = {
+          ...thread,
+          workspaceMode: 'direct',
+          cwd: project.rootPath,
+          updatedAt: Date.now(),
+        };
+        delete nextThread.worktreePath;
+        delete nextThread.worktreeBranch;
+        const saved = store.saveThread(nextThread);
+        bus.broadcast('thread_updated', { thread: saved });
+      }
+    }
+
+    return result;
+  }
+
+  async function cleanupWorktree(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (thread.workspaceMode !== 'worktree' && !thread.worktreePath && !thread.worktreeBranch) {
+      throw httpError(400, 'Thread does not have an active worktree', 'NOT_WORKTREE_THREAD');
+    }
+    if (activeTurns.has(threadId)) {
+      throw httpError(409, 'Cannot cleanup worktree while turn is running', 'THREAD_BUSY');
+    }
+
+    const project = store.getProject(thread.projectId);
+    if (!project) {
+      throw httpError(404, 'Project not found', 'PROJECT_NOT_FOUND');
+    }
+
+    const cleanRes = await removeThreadWorktree({
+      projectRootPath: project.rootPath,
+      worktreePath: thread.worktreePath,
+      branch: thread.worktreeBranch,
+    });
+    if (!cleanRes.ok) {
+      throw httpError(500, cleanRes.error || 'Failed to cleanup worktree', 'WORKTREE_CLEANUP_FAILED');
+    }
+
+    const nextThread = {
+      ...thread,
+      workspaceMode: 'direct',
+      cwd: project.rootPath,
+      updatedAt: Date.now(),
+    };
+    delete nextThread.worktreePath;
+    delete nextThread.worktreeBranch;
+    const saved = store.saveThread(nextThread);
+    bus.broadcast('thread_updated', { thread: saved });
+    return { ok: true };
+  }
+
+  async function shutdown() {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      const now = Date.now();
+      const snapshot = Array.from(activeTurns.values());
+
+      await Promise.all(
+        snapshot.map(async (active) => {
+          active.abortRequested = true;
+          active.settled = true;
+          activeTurns.delete(active.threadId);
+
+          const thread = store.getThread(active.threadId);
+          try {
+            await provider.abortTurn?.({
+              thread,
+              providerTurnId: active.providerTurnId,
+            });
+          } catch {
+            // Ignore provider errors during shutdown.
+          }
+
+          store.updateTurn(
+            active.threadId,
+            active.turnId,
+            (t) => {
+              if (t.status === 'running' || t.status === 'waiting_approval') {
+                t.status = 'aborted';
+                t.finishedAt = now;
+              }
+            },
+            { defer: false }
+          );
+
+          if (thread) {
+            thread.status = 'idle';
+            thread.updatedAt = now;
+            store.saveThread(thread);
+          }
+        })
+      );
+
+      pendingApprovals.clear();
+      await provider.shutdown?.();
+      store.flushAll();
+      bus.closeAll();
+    })();
+    return shutdownPromise;
+  }
+
+  async function browseDirectory({ path: dirPath = '', showHidden = false } = {}) {
+    return browseFsDirectory({ dirPath, showHidden });
+  }
+
+  async function pickDirectory({ initialPath = '' } = {}) {
+    return pickNativeDirectory({ initialPath });
+  }
+
+  async function listSkills({ cwd = '', forceReload = false } = {}) {
+    const skills = typeof provider.listSkills === 'function'
+      ? await provider.listSkills({ cwd, forceReload }).catch(() => [])
+      : [];
+    return { skills };
+  }
+
+  async function listMcpServers({ threadId = null } = {}) {
+    let providerThreadId = null;
+    if (threadId) {
+      const t = store.getThread(threadId);
+      providerThreadId = t?.providerThreadId || null;
+    }
+    const servers = typeof provider.listMcpServers === 'function'
+      ? await provider.listMcpServers({ threadId: providerThreadId }).catch(() => [])
+      : [];
+    return { servers };
+  }
+
+  async function compactThread(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (activeTurns.has(threadId)) {
+      throw httpError(409, '对话正在执行中，请等待本轮完成后再压缩上下文', 'TURN_ALREADY_RUNNING');
+    }
+    if (typeof provider.compactThread !== 'function') {
+      throw httpError(501, '当前驱动不支持 /compact 上下文压缩', 'UNSUPPORTED');
+    }
+    return provider.compactThread({ thread });
+  }
+
+  async function startReview(threadId, { instructions = '', baseBranch = '' } = {}) {
+    const trimmedInstr = typeof instructions === 'string' ? instructions.trim() : '';
+    const trimmedBranch = typeof baseBranch === 'string' ? baseBranch.trim() : '';
+    const reviewTarget = trimmedInstr
+      ? { type: 'custom', instructions: trimmedInstr }
+      : trimmedBranch
+        ? { type: 'baseBranch', branch: trimmedBranch }
+        : { type: 'uncommittedChanges' };
+    const displayPrompt = trimmedInstr
+      ? `/review ${trimmedInstr}`
+      : trimmedBranch
+        ? `/review --base ${trimmedBranch}`
+        : '/review';
+    return startTurn(threadId, { prompt: displayPrompt, reviewTarget });
+  }
+
+  return {
+    bootstrap,
+    browseDirectory,
+    pickDirectory,
+    listSkills,
+    listMcpServers,
+    compactThread,
+    startReview,
+    addProject,
+    removeProject,
+    createThread,
+    getThreadDetail,
+    updateThread,
+    deleteThread,
+    startTurn,
+    steerTurn,
+    abortTurn,
+    resolveApproval,
+    getThreadDiff,
+    mergeWorktree,
+    cleanupWorktree,
+    shutdown,
+  };
+}

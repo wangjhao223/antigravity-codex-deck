@@ -1,0 +1,556 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { createOrchestrator } from '../sidecars/codex-deck/server/orchestrator.mjs';
+import { createEventBus } from '../sidecars/codex-deck/server/sse.mjs';
+import { createStore } from '../sidecars/codex-deck/server/store.mjs';
+
+const tempDirs = [];
+
+function makeTempDir(prefix = 'codex-deck-orch-test-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeMockSseClient() {
+  const req = new EventEmitter();
+  req.socket = { setNoDelay() {} };
+  const res = new EventEmitter();
+  res.destroyed = false;
+  res.writableEnded = false;
+  res.chunks = [];
+  res.headers = null;
+  res.statusCode = null;
+  res.writeHead = (status, headers) => {
+    res.statusCode = status;
+    res.headers = headers;
+  };
+  res.write = (chunk) => {
+    res.chunks.push(String(chunk));
+    return true;
+  };
+  res.end = () => {
+    res.writableEnded = true;
+    res.emit('close');
+  };
+  return { req, res };
+}
+
+function parseSseFrames(chunks) {
+  const text = chunks.join('');
+  return text
+    .split('\n\n')
+    .filter((block) => block.trim() && !block.startsWith(':'))
+    .map((block) => {
+      const lines = block.split('\n');
+      let event = 'message';
+      let data = '';
+      for (const line of lines) {
+        if (line.startsWith('event: ')) event = line.slice(7);
+        if (line.startsWith('data: ')) data = line.slice(6);
+      }
+      return { event, data: data ? JSON.parse(data) : null };
+    });
+}
+
+function createMockProvider() {
+  const active = new Map();
+  const approvals = new Map();
+  let shutdownCalled = false;
+
+  return {
+    id: 'codex',
+    active,
+    approvals,
+    get shutdownCalled() {
+      return shutdownCalled;
+    },
+    async getStatus() {
+      return {
+        available: true,
+        mode: 'app-server',
+        binPath: '/usr/local/bin/codex',
+        version: '0.178.0',
+        codexHome: '/home/test/.codex',
+        needsLogin: false,
+        supportsApprovals: true,
+        supportsSteer: true,
+        error: null,
+      };
+    },
+    async listModels() {
+      return [
+        {
+          id: 'gpt-5.4',
+          model: 'gpt-5.4',
+          displayName: 'GPT-5.4',
+          description: 'Mock model',
+          isDefault: true,
+          defaultReasoningEffort: 'medium',
+          supportedReasoningEfforts: ['low', 'medium', 'high'],
+        },
+      ];
+    },
+    async startTurn(ctx) {
+      active.set(ctx.thread.id, ctx);
+    },
+    async steerTurn({ thread, providerTurnId, text }) {
+      const ctx = active.get(thread.id);
+      if (!ctx) throw new Error('No active turn');
+      ctx.steered = ctx.steered || [];
+      ctx.steered.push({ providerTurnId, text });
+    },
+    async abortTurn({ thread }) {
+      const ctx = active.get(thread.id);
+      if (ctx) {
+        active.delete(thread.id);
+        ctx.onDone({ status: 'aborted' });
+      }
+    },
+    async respondApproval(approvalId, decision, responsePayload) {
+      const entry = approvals.get(approvalId);
+      if (!entry) return false;
+      approvals.delete(approvalId);
+      entry.decision = decision;
+      entry.responsePayload = responsePayload;
+      return true;
+    },
+    async shutdown() {
+      shutdownCalled = true;
+    },
+    emitApproval(threadId, approvalReq) {
+      const ctx = active.get(threadId);
+      approvals.set(approvalReq.approvalId, { ...approvalReq, threadId });
+      ctx.onApprovalRequest(approvalReq);
+    },
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('sse & orchestrator', () => {
+  it('manages SSE clients, connected frame, broadcasts, and disconnect cleanup', () => {
+    const bus = createEventBus({ keepaliveMs: 0 });
+    const client = makeMockSseClient();
+    bus.addClient(client.req, client.res);
+
+    assert.equal(bus.clientCount(), 1);
+    assert.equal(client.res.statusCode, 200);
+    assert.equal(client.res.headers['Content-Type'], 'text/event-stream; charset=utf-8');
+
+    bus.broadcast('thread_updated', { thread: { id: 't1' } });
+    const frames = parseSseFrames(client.res.chunks);
+    assert.equal(frames[0].event, 'connected');
+    assert.equal(frames[1].event, 'thread_updated');
+    assert.deepEqual(frames[1].data, { thread: { id: 't1' } });
+
+    client.req.emit('close');
+    assert.equal(bus.clientCount(), 0);
+
+    // Dead/throwing client should be pruned on broadcast
+    const badClient = makeMockSseClient();
+    bus.addClient(badClient.req, badClient.res);
+    badClient.res.write = () => {
+      throw new Error('socket closed');
+    };
+    assert.equal(bus.clientCount(), 1);
+    bus.broadcast('ping', { ok: true });
+    assert.equal(bus.clientCount(), 0);
+
+    bus.closeAll();
+  });
+
+  it('emits SSE keepalive comments and cleans up timers on closeAll', async () => {
+    const bus = createEventBus({ keepaliveMs: 15 });
+    const client = makeMockSseClient();
+    bus.addClient(client.req, client.res);
+    await new Promise((r) => setTimeout(r, 45));
+    assert.ok(client.res.chunks.some((c) => c === ': keepalive\n\n'));
+    bus.closeAll();
+    assert.equal(bus.clientCount(), 0);
+  });
+
+  it('handles project CRUD, full turn streaming, concurrency 409, approvals, steer, and abort', async () => {
+    const dataDir = makeTempDir('codex-deck-data-');
+    const projDir = makeTempDir('codex-deck-proj-');
+    const store = createStore({ dataDir });
+    const bus = createEventBus({ keepaliveMs: 0 });
+    const provider = createMockProvider();
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+
+    const sse = makeMockSseClient();
+    bus.addClient(sse.req, sse.res);
+
+    // Reject relative and missing project paths
+    await assert.rejects(
+      () => orchestrator.addProject({ rootPath: 'relative/path' }),
+      (err) => err.statusCode === 400
+    );
+    await assert.rejects(
+      () => orchestrator.addProject({ rootPath: join(projDir, 'does-not-exist') }),
+      (err) => err.statusCode === 400
+    );
+
+    const p1 = await orchestrator.addProject({ rootPath: projDir, name: 'My Proj' });
+    const p1Dup = await orchestrator.addProject({ rootPath: `${projDir}/` });
+    assert.equal(p1Dup.id, p1.id);
+
+    const boot = await orchestrator.bootstrap();
+    assert.equal(boot.projects.length, 1);
+    assert.equal(boot.models.length, 1);
+    assert.equal(boot.codex.available, true);
+
+    // Create thread with initial prompt
+    const created = await orchestrator.createThread({
+      projectId: p1.id,
+      initialPrompt: 'Explain this repository and check files',
+    });
+    assert.ok(created.turnId);
+    assert.equal(created.thread.status, 'running');
+    assert.equal(created.thread.title, 'Explain this repository and check files');
+
+    // Concurrent turn should reject with 409
+    await assert.rejects(
+      () => orchestrator.startTurn(created.thread.id, { prompt: 'overlap' }),
+      (err) => err.statusCode === 409
+    );
+
+    const ctx = provider.active.get(created.thread.id);
+    ctx.onProviderThreadId('codex-thr-1');
+    ctx.onProviderTurnId('codex-turn-1');
+    ctx.onEvent({ type: 'thinking_delta', text: 'Inspecting...' });
+    ctx.onEvent({ type: 'command_start', callId: 'c1', command: 'ls -la', cwd: projDir });
+    ctx.onEvent({ type: 'command_output', callId: 'c1', chunk: 'README.md\n' });
+    ctx.onEvent({ type: 'command_end', callId: 'c1', exitCode: 0 });
+    ctx.onEvent({ type: 'text_delta', text: 'Here is the summary.' });
+    ctx.onUsage({ inputTokens: 120, outputTokens: 45, cachedTokens: 20 });
+
+    // Trigger approval request
+    provider.emitApproval(created.thread.id, {
+      approvalId: 'appr-1',
+      kind: 'command',
+      summary: 'Run npm test',
+      detail: { command: 'npm test' },
+    });
+
+    let detail = orchestrator.getThreadDetail(created.thread.id);
+    assert.equal(detail.thread.status, 'waiting_approval');
+    assert.equal(detail.pendingApprovals.length, 1);
+    assert.equal(detail.turns[0].status, 'waiting_approval');
+
+    // Invalid approval decision & unknown approval
+    await assert.rejects(
+      () => orchestrator.resolveApproval('appr-1', { decision: 'maybe' }),
+      (err) => err.statusCode === 400
+    );
+    await assert.rejects(
+      () => orchestrator.resolveApproval('missing', { decision: 'allow' }),
+      (err) => err.statusCode === 404
+    );
+
+    // Resolve approval with allow
+    const resolved = await orchestrator.resolveApproval('appr-1', { decision: 'allow' });
+    assert.deepEqual(resolved, { ok: true, approvalId: 'appr-1', decision: 'allow' });
+    assert.equal(provider.approvals.size, 0);
+
+    detail = orchestrator.getThreadDetail(created.thread.id);
+    assert.equal(detail.thread.status, 'running');
+    assert.equal(detail.pendingApprovals.length, 0);
+
+    // Steer running turn
+    await orchestrator.steerTurn(created.thread.id, { text: 'Focus on tests only' });
+    assert.equal(ctx.steered[0].text, 'Focus on tests only');
+
+    // Complete turn
+    ctx.onDone({ status: 'completed' });
+    provider.active.delete(created.thread.id);
+
+    detail = orchestrator.getThreadDetail(created.thread.id);
+    assert.equal(detail.thread.status, 'idle');
+    assert.equal(detail.thread.providerThreadId, 'codex-thr-1');
+    assert.equal(detail.turns[0].status, 'completed');
+    assert.deepEqual(detail.turns[0].usage, {
+      inputTokens: 120,
+      outputTokens: 45,
+      cachedTokens: 20,
+    });
+    assert.ok(detail.turns[0].events.some((e) => e.type === 'approval_resolved' && e.decision === 'allow'));
+    assert.ok(detail.turns[0].events.some((e) => e.type === 'status' && e.message.includes('Focus on tests only')));
+
+    // Start second turn, deny approval, then abort turn
+    const turn2 = await orchestrator.startTurn(created.thread.id, { prompt: 'Second turn' });
+    provider.emitApproval(created.thread.id, {
+      approvalId: 'appr-2',
+      kind: 'file_write',
+      summary: 'Write file',
+      detail: { path: 'a.txt' },
+    });
+    await orchestrator.resolveApproval('appr-2', { decision: 'deny' });
+    await orchestrator.abortTurn(created.thread.id);
+
+    const afterAbort = orchestrator.getThreadDetail(created.thread.id);
+    assert.equal(afterAbort.thread.status, 'idle');
+    assert.equal(afterAbort.turns.length, 2);
+    assert.equal(afterAbort.turns[1].id, turn2.turnId);
+    assert.equal(afterAbort.turns[1].status, 'aborted');
+
+    // Update thread metadata
+    const patched = orchestrator.updateThread(created.thread.id, {
+      title: 'Renamed Thread',
+      model: 'gpt-5.4',
+      reasoningEffort: 'high',
+      permissionMode: 'workspace-write',
+    });
+    assert.equal(patched.title, 'Renamed Thread');
+    assert.equal(patched.permissionMode, 'workspace-write');
+
+    // Verify SSE frames emitted
+    const frames = parseSseFrames(sse.res.chunks);
+    const eventNames = frames.map((f) => f.event);
+    for (const expected of [
+      'connected',
+      'project_updated',
+      'thread_updated',
+      'turn_started',
+      'turn_event',
+      'approval_requested',
+      'approval_resolved',
+      'turn_updated',
+    ]) {
+      assert.ok(eventNames.includes(expected), `Missing SSE event ${expected}`);
+    }
+
+    // Start third turn and test shutdown cleanup
+    await orchestrator.startTurn(created.thread.id, { prompt: 'Shutdown turn' });
+    await orchestrator.shutdown();
+    assert.equal(provider.shutdownCalled, true);
+    assert.equal(bus.clientCount(), 0);
+
+    const reloaded = createStore({ dataDir });
+    const reloadedTurns = reloaded.getTurns(created.thread.id);
+    assert.equal(reloadedTurns[2].status, 'aborted');
+    assert.equal(reloaded.getThread(created.thread.id).status, 'idle');
+  });
+
+  it('supports worktree thread creation, diff, merge with cleanup, and deleteThread', async () => {
+    const dataDir = makeTempDir('codex-deck-data-wt-');
+    const repoDir = makeTempDir('codex-deck-repo-wt-');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: repoDir });
+    writeFileSync(join(repoDir, 'app.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['add', 'app.txt'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    const store = createStore({ dataDir });
+    const bus = createEventBus({ keepaliveMs: 0 });
+    const provider = createMockProvider();
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+
+    const project = await orchestrator.addProject({ rootPath: repoDir });
+    assert.equal(project.isGitRepo, true);
+    assert.equal(project.hasCommits, true);
+    assert.equal(project.defaultBranch, 'main');
+    assert.equal(project.headBranch, 'main');
+
+    // Commitless git repo should expose hasCommits: false and headBranch
+    const emptyRepoDir = makeTempDir('codex-deck-empty-git-');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: emptyRepoDir });
+    const emptyProject = await orchestrator.addProject({ rootPath: emptyRepoDir });
+    assert.equal(emptyProject.isGitRepo, true);
+    assert.equal(emptyProject.hasCommits, false);
+    assert.equal(emptyProject.headBranch, 'main');
+    await orchestrator.removeProject(emptyProject.id);
+
+    const { thread } = await orchestrator.createThread({
+      projectId: project.id,
+      workspaceMode: 'worktree',
+    });
+
+    assert.equal(thread.workspaceMode, 'worktree');
+    assert.ok(thread.worktreePath);
+    assert.ok(thread.worktreeBranch.startsWith('codex-deck/'));
+
+    writeFileSync(join(thread.worktreePath, 'app.txt'), 'v2\n', 'utf8');
+    const diff = await orchestrator.getThreadDiff(thread.id);
+    assert.equal(diff.summary.filesChanged, 1);
+
+    const mergeRes = await orchestrator.mergeWorktree(thread.id, {
+      mode: 'merge',
+      cleanup: true,
+    });
+    assert.equal(mergeRes.ok, true);
+
+    const afterCleanup = orchestrator.getThreadDetail(thread.id).thread;
+    assert.equal(afterCleanup.workspaceMode, 'direct');
+    assert.equal(afterCleanup.cwd, repoDir);
+    assert.equal(afterCleanup.worktreePath, undefined);
+
+    await orchestrator.deleteThread(thread.id);
+    assert.throws(
+      () => orchestrator.getThreadDetail(thread.id),
+      (err) => err.statusCode === 404
+    );
+
+    // Test standalone cleanupWorktree and deleteThread({ removeWorktree: true }) while running
+    const wt2 = await orchestrator.createThread({
+      projectId: project.id,
+      workspaceMode: 'worktree',
+    });
+    await orchestrator.cleanupWorktree(wt2.thread.id);
+    const cleaned = orchestrator.getThreadDetail(wt2.thread.id).thread;
+    assert.equal(cleaned.workspaceMode, 'direct');
+    assert.equal(cleaned.cwd, repoDir);
+
+    const wt3 = await orchestrator.createThread({
+      projectId: project.id,
+      workspaceMode: 'worktree',
+      initialPrompt: 'Running worktree turn',
+    });
+    const wt3Path = wt3.thread.worktreePath;
+    await orchestrator.deleteThread(wt3.thread.id, { removeWorktree: true });
+    assert.equal(
+      execFileSync('git', ['worktree', 'list'], { cwd: repoDir, encoding: 'utf8' }).includes(wt3Path),
+      false
+    );
+
+    // removeProject only deletes index entry, keeping repoDir intact on disk
+    await orchestrator.removeProject(project.id);
+    const bootAfterRemove = await orchestrator.bootstrap();
+    assert.equal(bootAfterRemove.projects.length, 0);
+    assert.equal(
+      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      }).trim(),
+      'true'
+    );
+
+    await orchestrator.shutdown();
+  });
+
+  it('handles onError + onDone failed lifecycle and early abort before provider startTurn resolves', async () => {
+    const dataDir = makeTempDir('codex-deck-data-edge-');
+    const projDir = makeTempDir('codex-deck-proj-edge-');
+    const store = createStore({ dataDir });
+    const bus = createEventBus({ keepaliveMs: 0 });
+
+    let releaseStart;
+    const provider = {
+      id: 'codex',
+      async getStatus() {
+        return { available: true, mode: 'app-server', supportsApprovals: true, supportsSteer: true };
+      },
+      async listModels() {
+        return [];
+      },
+      async startTurn(ctx) {
+        if (ctx.prompt === 'error-then-done') {
+          ctx.onError('Rate limit exceeded');
+          ctx.onDone({ status: 'failed' });
+          return;
+        }
+        await new Promise((resolve) => {
+          releaseStart = resolve;
+        });
+      },
+      async abortTurn() {
+        return { ok: false };
+      },
+      async steerTurn() {},
+      async respondApproval() {
+        return false;
+      },
+      async shutdown() {},
+    };
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({ projectId: project.id });
+
+    await orchestrator.startTurn(thread.id, { prompt: 'error-then-done' });
+    await new Promise((r) => setTimeout(r, 15));
+    const errDetail = orchestrator.getThreadDetail(thread.id);
+    assert.equal(errDetail.thread.status, 'error');
+    assert.equal(errDetail.turns[0].status, 'failed');
+    assert.equal(errDetail.turns[0].error, 'Rate limit exceeded');
+
+    // Early abort while startTurn is still pending
+    await orchestrator.startTurn(thread.id, { prompt: 'slow-start' });
+    await orchestrator.abortTurn(thread.id);
+    releaseStart();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const abortDetail = orchestrator.getThreadDetail(thread.id);
+    assert.equal(abortDetail.thread.status, 'idle');
+    assert.equal(abortDetail.turns[1].status, 'aborted');
+
+    await orchestrator.shutdown();
+  });
+
+  it('forwards structured user_input answers and masks secret answers in summary', async () => {
+    const dataDir = makeTempDir('codex-deck-data-');
+    const projDir = makeTempDir('codex-deck-proj-');
+    const store = createStore({ dataDir });
+    const bus = createEventBus({ keepaliveMs: 60000 });
+    const provider = createMockProvider();
+    let capturedPayload = null;
+    const origRespond = provider.respondApproval.bind(provider);
+    provider.respondApproval = async (approvalId, decision, responsePayload) => {
+      capturedPayload = { approvalId, decision, responsePayload };
+      return origRespond(approvalId, decision, responsePayload);
+    };
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({ projectId: project.id });
+    const { turnId } = await orchestrator.startTurn(thread.id, { prompt: 'ask me' });
+
+    provider.emitApproval(thread.id, {
+      approvalId: 'q_req_1',
+      threadId: thread.id,
+      turnId,
+      kind: 'user_input',
+      summary: '配置确认（共 2 题）',
+      detail: {
+        questions: [
+          { id: 'env', header: '环境', question: '选择环境', isSecret: false },
+          { id: 'token', header: '密钥', question: '输入密钥', isSecret: true },
+        ],
+      },
+    });
+
+    assert.equal(orchestrator.getThreadDetail(thread.id).thread.status, 'waiting_approval');
+
+    const res = await orchestrator.resolveApproval('q_req_1', {
+      decision: 'submit',
+      answers: { env: ['prod'], token: ['sk-top-secret'] },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.decision, 'allow');
+    assert.equal(res.answerSummary, '环境: prod · 密钥: ••••••');
+    assert.deepEqual(capturedPayload, {
+      approvalId: 'q_req_1',
+      decision: 'allow',
+      responsePayload: { answers: { env: ['prod'], token: ['sk-top-secret'] } },
+    });
+
+    const detail = orchestrator.getThreadDetail(thread.id);
+    assert.equal(detail.thread.status, 'running');
+    const resolvedEv = detail.turns[0].events.find((e) => e.type === 'approval_resolved');
+    assert.equal(resolvedEv?.answerSummary, '环境: prod · 密钥: ••••••');
+
+    await orchestrator.shutdown();
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "name": "codex-deck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install-plugin": "node scripts/install.mjs",
+    "uninstall-plugin": "node scripts/install.mjs --uninstall",
+    "dev": "CODEX_DECK_PORT=43123 CODEX_DECK_TOKEN=dev-token node sidecars/codex-deck/main.mjs"
+  }
+}

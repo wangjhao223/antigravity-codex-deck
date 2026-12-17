@@ -1,0 +1,12 @@
+{
+  "name": "codex-deck",
+  "displayName": "Codex Deck",
+  "version": "0.1.0",
+  "description": "Standalone local Codex CLI workspace inside Antigravity with zero main-model usage, persistent threads, approvals, and Git worktree isolation.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Codex Deck and start a new Codex thread in a local project",
+    "Run Codex in an isolated Git worktree and inspect the unified diff",
+    "Review pending Codex approvals and merge worktree changes"
+  ]
+}

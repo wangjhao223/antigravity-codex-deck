@@ -1,0 +1,23 @@
+# OS / WSL metadata
+*:Zone.Identifier
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Dependencies & build outputs
+node_modules/
+coverage/
+
+# Logs & local env / temp files
+*.log
+*.tmp
+.tmp/
+.env
+.env.*
+!.env.example
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
