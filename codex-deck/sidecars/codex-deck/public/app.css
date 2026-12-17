@@ -2562,9 +2562,43 @@ body.vscode-dark .md-file-chip {
 }
 
 /* Right Status & Diff Inspector Panel */
+.right-panel-resizer {
+  width: 7px;
+  margin-left: -4px;
+  margin-right: -3px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.right-panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.14s ease;
+}
+
+.right-panel-resizer:hover::after,
+.right-panel-resizer.is-dragging::after {
+  background: var(--pri);
+}
+
+body.is-col-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 .diff-drawer {
   width: 296px;
-  max-width: 44vw;
+  min-width: 260px;
+  max-width: 75vw;
   flex-shrink: 0;
   border-left: 1px solid var(--line);
   background: var(--surface-sidebar);
@@ -2575,8 +2609,12 @@ body.vscode-dark .md-file-chip {
 }
 
 .diff-drawer.is-diff-wide {
-  width: 396px;
-  max-width: 48vw;
+  width: 400px;
+  max-width: 75vw;
+}
+
+.diff-drawer.is-resizing {
+  transition: none !important;
 }
 
 .panel-tabs {

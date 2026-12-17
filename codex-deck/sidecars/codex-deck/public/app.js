@@ -669,6 +669,32 @@ const lastSig = {
 
 const renderedTurnsMeta = new Map(); // turnId -> signature
 const userInputDrafts = new Map(); // approvalId -> { answers: Record<string, { selected: string, custom: string }>, form: Record<string, any> }
+const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'codex_deck_right_panel_width';
+let rightPanelCustomWidth = (() => {
+  try {
+    const raw = Number(window.localStorage?.getItem(RIGHT_PANEL_WIDTH_STORAGE_KEY));
+    return Number.isFinite(raw) && raw >= 260 ? Math.round(raw) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function clampRightPanelWidth(widthPx) {
+  const totalW = rootEl?.clientWidth || window.innerWidth || 1200;
+  const maxW = Math.max(320, Math.min(Math.floor(totalW * 0.72), totalW - 320));
+  return Math.max(260, Math.min(maxW, Math.round(widthPx)));
+}
+
+function applyRightPanelWidth(state) {
+  if (!els?.diffDrawer) return;
+  if (state.layoutMode === 'narrow' || !rightPanelCustomWidth) {
+    els.diffDrawer.style.width = '';
+    return;
+  }
+  const clamped = clampRightPanelWidth(rightPanelCustomWidth);
+  els.diffDrawer.style.width = `${clamped}px`;
+}
+
 let sideChatDraftText = '';
 let mentionMenu = {
   open: false,
@@ -1087,6 +1113,7 @@ function mountShell() {
         </div>
       </section>
     </main>
+    <div id="right-panel-resizer" class="right-panel-resizer hidden" role="separator" aria-orientation="vertical" aria-label="拖拽调节右侧栏宽度" title="拖拽调节右侧栏宽度（双击恢复默认）"></div>
     <aside id="diff-drawer" class="diff-drawer hidden" aria-label="文件改动与 Worktree"></aside>
     <div id="modal-layer" class="modal-layer hidden"></div>
     <div id="toast-layer" class="toast-layer hidden"></div>
@@ -1109,6 +1136,7 @@ function mountShell() {
     composerControls: document.getElementById('composer-controls'),
     composerInput: document.getElementById('composer-input'),
     composerActions: document.getElementById('composer-actions'),
+    rightResizer: document.getElementById('right-panel-resizer'),
     diffDrawer: document.getElementById('diff-drawer'),
     modalLayer: document.getElementById('modal-layer'),
     toastLayer: document.getElementById('toast-layer'),
@@ -1141,6 +1169,7 @@ function setupLayoutObserver() {
     if (changed) {
       store.notify();
     }
+    applyRightPanelWidth(state);
   };
 
   applyWidth(rootEl.clientWidth || window.innerWidth);
@@ -3465,7 +3494,9 @@ function renderDiffDrawer(state) {
   const thread = getActiveThread(state);
   const shouldShow = Boolean(state.rightPanelOpen);
   els.diffDrawer.classList.toggle('hidden', !shouldShow);
+  els.rightResizer?.classList.toggle('hidden', !shouldShow || state.layoutMode === 'narrow');
   els.diffDrawer.classList.toggle('is-diff-wide', state.rightPanelTab === 'diff' || state.rightPanelTab === 'side');
+  applyRightPanelWidth(state);
 
   if (!shouldShow) {
     lastSig.diff = 'hidden';
@@ -3812,6 +3843,72 @@ function bindGlobalEvents() {
     store.getState().sidebarOpen = false;
     store.notify(true);
   });
+
+  // Drag-to-resize right panel (Status / Side Chat / Diff)
+  if (els.rightResizer) {
+    let dragging = false;
+    let activePointerId = null;
+
+    const finishDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      els.diffDrawer.classList.remove('is-resizing');
+      els.rightResizer.classList.remove('is-dragging');
+      document.body.classList.remove('is-col-resizing');
+      if (activePointerId !== null) {
+        try {
+          els.rightResizer.releasePointerCapture(activePointerId);
+        } catch {
+          // ignore
+        }
+        activePointerId = null;
+      }
+      if (rightPanelCustomWidth) {
+        try {
+          window.localStorage?.setItem(RIGHT_PANEL_WIDTH_STORAGE_KEY, String(rightPanelCustomWidth));
+        } catch {
+          // ignore storage blocks
+        }
+      }
+    };
+
+    els.rightResizer.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || store.getState().layoutMode === 'narrow') return;
+      ev.preventDefault();
+      dragging = true;
+      activePointerId = ev.pointerId;
+      els.diffDrawer.classList.add('is-resizing');
+      els.rightResizer.classList.add('is-dragging');
+      document.body.classList.add('is-col-resizing');
+      try {
+        els.rightResizer.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    els.rightResizer.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const rect = rootEl.getBoundingClientRect();
+      const nextWidth = clampRightPanelWidth(rect.right - ev.clientX);
+      rightPanelCustomWidth = nextWidth;
+      els.diffDrawer.style.width = `${nextWidth}px`;
+    });
+
+    els.rightResizer.addEventListener('pointerup', finishDrag);
+    els.rightResizer.addEventListener('pointercancel', finishDrag);
+
+    els.rightResizer.addEventListener('dblclick', () => {
+      rightPanelCustomWidth = null;
+      els.diffDrawer.style.width = '';
+      try {
+        window.localStorage?.removeItem(RIGHT_PANEL_WIDTH_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      showToast('已恢复右侧栏默认宽度');
+    });
+  }
 
   els.composerInput.addEventListener('input', () => {
     autoResizeTextarea();
