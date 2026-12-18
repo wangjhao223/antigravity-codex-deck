@@ -980,12 +980,28 @@ function getThreadTelemetry(state) {
       } else if (ev.type === 'file_change' && ev.path) {
         changedFiles.add(ev.path);
       } else if (ev.type === 'subagent_update') {
-        const key = ev.agentThreadId || ev.callId || ev.id;
+        const agentThreadId = ev.agentThreadId
+          || (Array.isArray(ev.receiverThreadIds) && ev.receiverThreadIds.length > 0 ? ev.receiverThreadIds[0] : '');
+        // Skip pure coordination wait calls that do not identify a concrete subagent thread
+        if (!agentThreadId && (ev.tool === 'wait' || ev.tool === 'wait_agent')) {
+          continue;
+        }
+        const key = agentThreadId || ev.callId || ev.id;
         const prev = subagentMap.get(key) || {};
+        const turnDone = turn.status === 'completed' || turn.status === 'aborted' || turn.status === 'failed';
+        let derivedStatus = ev.status || prev.status || 'running';
+        if (ev.tool === 'subAgentActivity') {
+          if (ev.kind === 'completed') derivedStatus = 'completed';
+          else if (ev.kind === 'failed' || ev.kind === 'errored') derivedStatus = 'failed';
+          else if (ev.kind === 'started' || ev.kind === 'interacted') {
+            derivedStatus = turnDone ? 'completed' : 'running';
+          }
+        }
         subagentMap.set(key, {
           id: key,
-          label: ev.agentPath || ev.tool || '子代理',
-          status: ev.status || prev.status || 'running',
+          agentThreadId: agentThreadId || prev.agentThreadId || '',
+          label: ev.agentPath || prev.label || ev.tool || '子代理',
+          status: derivedStatus,
           model: ev.model || prev.model || null,
           reasoningEffort: ev.reasoningEffort || prev.reasoningEffort || null,
           prompt: ev.prompt || prev.prompt || '',

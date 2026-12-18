@@ -299,6 +299,17 @@ export function createCodexProvider({
       return adapter.closeSideThread(params);
     },
 
+    async readExternalThread(params) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.readExternalThread !== 'function') {
+        const err = new Error('当前驱动不支持读取子代理详情');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.readExternalThread(params);
+    },
+
     async startTurn(params) {
       const adapter = await selectAdapter();
       const res = await adapter.startTurn(params);

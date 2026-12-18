@@ -305,6 +305,12 @@ const API_ROUTES = [
   },
   {
     method: 'GET',
+    pattern: /^\/api\/subagents\/([^/]+)$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.getSubagentDetail(decodePathParam(match[1])),
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/skills$/,
     status: 200,
     handler: ({ url, orchestrator }) => {

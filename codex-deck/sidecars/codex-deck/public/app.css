@@ -2703,12 +2703,114 @@ body.is-col-resizing {
 }
 
 .subagent-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
   padding: 8px 9px;
   border-radius: var(--r-md);
   background: var(--fill);
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.subagent-item.is-clickable {
+  cursor: pointer;
+}
+
+.subagent-item.is-clickable:hover {
+  background: var(--hover);
+  border-color: var(--card-line);
+}
+
+.subagent-detail-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.subagent-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.subagent-detail-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.subagent-detail-header {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.subagent-detail-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.subagent-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.subagent-detail-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.subagent-turn-card {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subagent-turn-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.subagent-turn-prompt {
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  background: var(--fill);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-turn-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
 .subagent-head {

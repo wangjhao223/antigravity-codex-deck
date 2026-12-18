@@ -1591,6 +1591,139 @@ export class CodexAppServerAdapter {
     return { ok: true };
   }
 
+  async readExternalThread({ threadId, includeTurns = true } = {}) {
+    if (!threadId || typeof threadId !== 'string') {
+      const err = new Error('threadId is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    await this.ensureReady();
+    const res = await this._sendRequest('thread/read', {
+      threadId,
+      includeTurns: Boolean(includeTurns),
+    });
+    const raw = res?.thread;
+    if (!raw) {
+      const err = new Error('Subagent thread not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const toMs = (v, fb = null) => {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fb;
+      return v > 1e12 ? Math.round(v) : Math.round(v * 1000);
+    };
+
+    const createdAt = toMs(raw.createdAt, Date.now());
+    const updatedAt = toMs(raw.updatedAt, createdAt);
+    const rawTurns = Array.isArray(raw.turns) ? raw.turns : [];
+
+    const turns = rawTurns.map((rt, idx) => {
+      const items = Array.isArray(rt?.items) ? rt.items : [];
+      const startedAt = toMs(rt?.startedAt, createdAt + idx * 1000);
+      let finishedAt = toMs(rt?.completedAt, null);
+      if (!finishedAt && typeof rt?.durationMs === 'number' && rt.durationMs > 0) {
+        finishedAt = startedAt + rt.durationMs;
+      }
+      const promptParts = [];
+      const events = [];
+
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const itemStart = toMs(item.startedAtMs, startedAt);
+        const itemEnd = toMs(item.completedAtMs, itemStart);
+
+        if (item.type === 'userMessage') {
+          const content = Array.isArray(item.content) ? item.content : [];
+          for (const part of content) {
+            if (typeof part === 'string') promptParts.push(part);
+            else if (part?.type === 'text' && typeof part.text === 'string') promptParts.push(part.text);
+          }
+          continue;
+        }
+        if (item.type === 'reasoning') {
+          const text = extractItemText(item);
+          if (text) events.push({ ...createEvent('thinking_delta', { text }), ts: itemStart });
+          continue;
+        }
+        if (item.type === 'agentMessage') {
+          const text = extractItemText(item);
+          if (text) events.push({ ...createEvent('text_delta', { text }), ts: itemEnd });
+          continue;
+        }
+        if (item.type === 'commandExecution') {
+          const callId = item.id || randomUUID();
+          events.push({
+            ...createEvent('command_start', {
+              callId,
+              command: formatCommand(item.command),
+              ...(item.cwd ? { cwd: item.cwd } : {}),
+            }),
+            ts: itemStart,
+          });
+          if (typeof item.aggregatedOutput === 'string' && item.aggregatedOutput.length > 0) {
+            events.push({ ...createEvent('command_output', { callId, chunk: item.aggregatedOutput }), ts: itemEnd });
+          }
+          const exitCode = typeof item.exitCode === 'number'
+            ? item.exitCode
+            : (item.status === 'failed' || item.status === 'declined' ? 1 : 0);
+          events.push({ ...createEvent('command_end', { callId, exitCode }), ts: itemEnd });
+          continue;
+        }
+        if (item.type === 'fileChange') {
+          for (const ch of Array.isArray(item.changes) ? item.changes : []) {
+            if (!ch || typeof ch !== 'object') continue;
+            events.push({
+              ...createEvent('file_change', {
+                path: ch.path || ch.kind?.move_path || '',
+                kind: mapFileChangeKind(ch.kind),
+                ...(typeof ch.diff === 'string' ? { diff: ch.diff } : {}),
+              }),
+              ts: itemEnd,
+            });
+          }
+          continue;
+        }
+        if (item.type === 'mcpToolCall') {
+          const target = [item.server, item.tool].filter(Boolean).join('/');
+          events.push({ ...createEvent('status', { message: target ? `MCP tool: ${target}` : 'MCP tool call' }), ts: itemStart });
+          continue;
+        }
+        if (item.type === 'webSearch') {
+          events.push({ ...createEvent('status', { message: item.query ? `Web search: ${item.query}` : 'Web search' }), ts: itemStart });
+        }
+      }
+
+      const errMsg = typeof rt?.error === 'string' ? rt.error : rt?.error?.message || null;
+      return {
+        id: String(rt?.id || randomUUID()),
+        prompt: promptParts.join('\n').trim(),
+        status: mapTurnStatus(rt?.status, Boolean(errMsg)),
+        startedAt,
+        finishedAt: finishedAt || startedAt,
+        durationMs: typeof rt?.durationMs === 'number' ? rt.durationMs : (finishedAt ? finishedAt - startedAt : 0),
+        events,
+        error: errMsg,
+      };
+    });
+
+    const rawStatusType = typeof raw.status === 'string' ? raw.status : raw.status?.type || 'unknown';
+    return {
+      id: raw.id,
+      name: raw.name || null,
+      preview: raw.preview || '',
+      agentNickname: raw.agentNickname || null,
+      agentRole: raw.agentRole || null,
+      model: raw.model || null,
+      reasoningEffort: raw.reasoningEffort || null,
+      cwd: raw.cwd || null,
+      status: rawStatusType,
+      createdAt,
+      updatedAt,
+      turns,
+    };
+  }
+
   async respondApproval(approvalId, decision, responsePayload = null) {
     const pending = this._pendingApprovals.get(approvalId);
     if (!pending) {

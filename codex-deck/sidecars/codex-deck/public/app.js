@@ -696,6 +696,121 @@ function applyRightPanelWidth(state) {
 }
 
 let sideChatDraftText = '';
+let subagentInspector = {
+  open: false,
+  agentThreadId: '',
+  label: '',
+  model: '',
+  status: '',
+  loading: false,
+  error: null,
+  data: null,
+  pollTimer: null,
+  version: 0,
+};
+
+function stopSubagentPoll() {
+  if (subagentInspector.pollTimer) {
+    clearInterval(subagentInspector.pollTimer);
+    subagentInspector.pollTimer = null;
+  }
+}
+
+function closeSubagentInspector() {
+  stopSubagentPoll();
+  if (!subagentInspector.open) return;
+  subagentInspector = {
+    open: false,
+    agentThreadId: '',
+    label: '',
+    model: '',
+    status: '',
+    loading: false,
+    error: null,
+    data: null,
+    pollTimer: null,
+    version: subagentInspector.version + 1,
+  };
+  lastSig.diff = '';
+  store.notify(true);
+}
+
+async function fetchSubagentDetail(agentThreadId, { silent = false } = {}) {
+  if (!agentThreadId) return;
+  if (!silent) {
+    subagentInspector = {
+      ...subagentInspector,
+      loading: true,
+      error: null,
+      version: subagentInspector.version + 1,
+    };
+    lastSig.diff = '';
+    store.notify(true);
+  }
+  try {
+    const data = await api.getSubagentDetail(agentThreadId);
+    if (!subagentInspector.open || subagentInspector.agentThreadId !== agentThreadId) return;
+    subagentInspector = {
+      ...subagentInspector,
+      loading: false,
+      error: null,
+      data,
+      version: subagentInspector.version + 1,
+    };
+    const isStillRunning = Array.isArray(data?.turns) && data.turns.some((t) => t.status === 'running');
+    if (!isStillRunning && subagentInspector.status !== 'running') {
+      stopSubagentPoll();
+    }
+    lastSig.diff = '';
+    store.notify(true);
+  } catch (err) {
+    if (!subagentInspector.open || subagentInspector.agentThreadId !== agentThreadId) return;
+    subagentInspector = {
+      ...subagentInspector,
+      loading: false,
+      error: err?.message || '读取子代理详情失败',
+      version: subagentInspector.version + 1,
+    };
+    lastSig.diff = '';
+    store.notify(true);
+  }
+}
+
+function openSubagentInspector({ agentThreadId, label = '', model = '', status = '' }) {
+  stopSubagentPoll();
+  if (!agentThreadId) {
+    showToast('该子代理记录缺少会话 ID，无法展开详情', 'error');
+    return;
+  }
+  const state = store.getState();
+  state.rightPanelUserToggled = true;
+  state.rightPanelOpen = true;
+  state.rightPanelTab = 'status';
+  subagentInspector = {
+    open: true,
+    agentThreadId,
+    label: label || agentThreadId.slice(0, 12),
+    model: model || '',
+    status: status || '',
+    loading: true,
+    error: null,
+    data: null,
+    pollTimer: null,
+    version: subagentInspector.version + 1,
+  };
+  lastSig.diff = '';
+  store.notify(true);
+  void fetchSubagentDetail(agentThreadId);
+  if (status === 'running') {
+    subagentInspector.pollTimer = setInterval(() => {
+      if (subagentInspector.open && subagentInspector.agentThreadId === agentThreadId) {
+        void fetchSubagentDetail(agentThreadId, { silent: true });
+      } else {
+        stopSubagentPoll();
+      }
+    }, 2500);
+  }
+}
 let mentionMenu = {
   open: false,
   query: '',
@@ -3303,20 +3418,27 @@ function renderStatusTabHtml(state) {
           const isFailed = st === 'failed' || st === 'error';
           const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
           const statusText = isRunning ? '运行中' : (isFailed ? '失败' : '已完成');
+          const hasId = Boolean(sa.agentThreadId);
           return `
-            <div class="subagent-item">
+            <button
+              type="button"
+              class="subagent-item ${hasId ? 'is-clickable' : ''}"
+              ${hasId ? `data-action="open-subagent" data-agent-thread-id="${escapeHtml(sa.agentThreadId)}" data-agent-label="${escapeHtml(sa.label)}" data-agent-model="${escapeHtml(sa.model || '')}" data-agent-status="${isRunning ? 'running' : isFailed ? 'failed' : 'completed'}"` : 'disabled'}
+              title="${hasId ? `点击查看子代理 ${escapeHtml(sa.label)} 的执行过程与输出` : escapeHtml(sa.label)}"
+            >
               <div class="subagent-head">
                 <span class="cmd-status-dot ${dotCls}"></span>
-                <span class="subagent-name" title="${escapeHtml(sa.label)}">${escapeHtml(sa.label)}</span>
+                <span class="subagent-name">${escapeHtml(sa.label)}</span>
                 <span class="badge ${isRunning ? 'badge-worktree' : isFailed ? 'badge-error' : 'badge-ok'}">${statusText}</span>
+                ${hasId ? ICONS.chevron : ''}
               </div>
               ${sa.model || sa.reasoningEffort
                 ? `<div class="subagent-meta">${escapeHtml([sa.model, sa.reasoningEffort].filter(Boolean).join(' · '))}</div>`
                 : ''}
               ${sa.prompt
-                ? `<div class="subagent-prompt" title="${escapeHtml(sa.prompt)}">${escapeHtml(sa.prompt)}</div>`
+                ? `<div class="subagent-prompt">${escapeHtml(sa.prompt)}</div>`
                 : ''}
-            </div>
+            </button>
           `;
         }).join('')}
       </div>
@@ -3490,12 +3612,86 @@ function renderSideChatMessagesHtml(sideChat) {
   }).join('');
 }
 
+function renderSubagentDetailHtml(state) {
+  const ins = subagentInspector;
+  const data = ins.data;
+  const title = ins.label || data?.name || data?.agentNickname || ins.agentThreadId.slice(0, 12);
+  const nickname = data?.agentNickname ? ` (${data.agentNickname})` : '';
+  const modelText = data?.model || ins.model || '';
+  const turns = Array.isArray(data?.turns) ? data.turns : [];
+
+  let bodyHtml = '';
+  if (ins.loading && !data) {
+    bodyHtml = '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在读取子代理执行记录...</span></div>';
+  } else if (ins.error) {
+    bodyHtml = `
+      <div class="inline-alert inline-alert-error">${escapeHtml(ins.error)}</div>
+      <button type="button" class="btn btn-xs" data-action="refresh-subagent">重试读取</button>
+    `;
+  } else if (turns.length === 0) {
+    bodyHtml = '<div class="inspector-empty"><span>该子代理暂无已记录的回合输出</span><span class="inspector-empty-sub">如果子代理刚启动，可点击右上角刷新按钮查看最新进度。</span></div>';
+  } else {
+    bodyHtml = turns.map((turn, idx) => {
+      const isRunning = turn.status === 'running';
+      const rawBlocks = groupTurnEvents(turn.events || [], [], `sub:${ins.agentThreadId}:${turn.id}`, isRunning);
+      const { displayBlocks } = collapseTurnBlocks(rawBlocks, `sub:${turn.id}`, isRunning);
+      const totalGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
+      const renderedBlocks = displayBlocks.map((b) => {
+        if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
+        if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
+        if (b.kind === 'activity_group') return renderActivityGroupHtml(b, state, turn, totalGroups);
+        return '';
+      }).join('');
+      const dur = formatWorkDuration(turn.durationMs || (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : 0));
+      return `
+        <div class="subagent-turn-card">
+          <div class="subagent-turn-meta">
+            <span>回合 #${idx + 1}</span>
+            ${dur ? `<span>· ${escapeHtml(dur)}</span>` : ''}
+            ${turn.status === 'failed' ? '<span class="badge badge-error">失败</span>' : ''}
+            ${turn.status === 'running' ? '<span class="badge badge-worktree">运行中</span>' : ''}
+          </div>
+          ${turn.prompt ? `<div class="subagent-turn-prompt">${escapeHtml(turn.prompt)}</div>` : ''}
+          <div class="subagent-turn-stream">
+            ${renderedBlocks || (turn.error ? '' : '<div class="inspector-empty-sub">（无文本输出）</div>')}
+          </div>
+          ${turn.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(turn.error)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  return `
+    <div class="subagent-detail-view">
+      <div class="subagent-detail-bar">
+        <button type="button" class="btn btn-ghost btn-xs" data-action="close-subagent-detail">← 返回状态</button>
+        <div class="subagent-detail-bar-actions">
+          <button type="button" class="mini-icon-btn" data-action="copy-subagent-id" data-agent-thread-id="${escapeHtml(ins.agentThreadId)}" title="复制子代理 ID / codex resume">${ICONS.copy}</button>
+          <button type="button" class="mini-icon-btn" data-action="refresh-subagent" ${ins.loading ? 'disabled' : ''} title="刷新子代理详情">${ICONS.refresh}</button>
+        </div>
+      </div>
+      <div class="subagent-detail-header">
+        <div class="subagent-detail-title">${escapeHtml(title)}${escapeHtml(nickname)}</div>
+        <div class="subagent-detail-meta">
+          ${modelText ? `<span class="mono-stat">${escapeHtml(modelText)}</span>` : ''}
+          ${data?.agentRole ? `<span class="badge badge-neutral">${escapeHtml(data.agentRole)}</span>` : ''}
+          <span class="mono-stat">${escapeHtml(ins.agentThreadId.slice(0, 12))}…</span>
+        </div>
+      </div>
+      <div class="subagent-detail-turns">${bodyHtml}</div>
+    </div>
+  `;
+}
+
 function renderDiffDrawer(state) {
   const thread = getActiveThread(state);
   const shouldShow = Boolean(state.rightPanelOpen);
   els.diffDrawer.classList.toggle('hidden', !shouldShow);
   els.rightResizer?.classList.toggle('hidden', !shouldShow || state.layoutMode === 'narrow');
-  els.diffDrawer.classList.toggle('is-diff-wide', state.rightPanelTab === 'diff' || state.rightPanelTab === 'side');
+  els.diffDrawer.classList.toggle(
+    'is-diff-wide',
+    state.rightPanelTab === 'diff' || state.rightPanelTab === 'side' || (state.rightPanelTab === 'status' && subagentInspector.open)
+  );
   applyRightPanelWidth(state);
 
   if (!shouldShow) {
@@ -3527,6 +3723,7 @@ function renderDiffDrawer(state) {
     runningCount: state.threads.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length,
     pendingApprovals: getActivePendingApprovals(state).length,
     telemetry,
+    subagentInspector: activeTab === 'status' ? [subagentInspector.open, subagentInspector.agentThreadId, subagentInspector.version] : null,
     sideStatus: sideChat.status,
     sideCount: sideChat.turns.length,
     sideForked: Boolean(sideChat.forkedFromProviderThreadId),
@@ -3605,7 +3802,7 @@ function renderDiffDrawer(state) {
         ? renderDiffDrawerHtml({ thread, diffState: state.diff })
         : activeTab === 'side'
           ? sideBodyHtml
-          : renderStatusTabHtml(state)}
+          : (subagentInspector.open ? renderSubagentDetailHtml(state) : renderStatusTabHtml(state))}
     </div>
   `;
 }
@@ -4149,6 +4346,29 @@ function bindGlobalEvents() {
           refreshThreadDiff(state.activeThreadId);
         }
         break;
+      case 'open-subagent':
+        openSubagentInspector({
+          agentThreadId: actionEl.getAttribute('data-agent-thread-id') || '',
+          label: actionEl.getAttribute('data-agent-label') || '',
+          model: actionEl.getAttribute('data-agent-model') || '',
+          status: actionEl.getAttribute('data-agent-status') || '',
+        });
+        break;
+      case 'close-subagent-detail':
+        closeSubagentInspector();
+        break;
+      case 'refresh-subagent':
+        if (subagentInspector.agentThreadId) {
+          void fetchSubagentDetail(subagentInspector.agentThreadId);
+        }
+        break;
+      case 'copy-subagent-id': {
+        const sid = actionEl.getAttribute('data-agent-thread-id') || '';
+        if (sid) {
+          await copyText(`codex resume ${sid}`, '已复制子代理恢复命令');
+        }
+        break;
+      }
       case 'open-side-chat':
         if (state.rightPanelOpen && state.rightPanelTab === 'side') {
           state.rightPanelUserToggled = true;
@@ -4320,6 +4540,7 @@ function bindGlobalEvents() {
         break;
       }
       case 'select-thread':
+        closeSubagentInspector();
         selectThread(actionEl.getAttribute('data-thread-id'));
         break;
       case 'rename-thread': {

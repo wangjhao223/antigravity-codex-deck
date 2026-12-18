@@ -225,6 +225,10 @@
       });
     },
 
+    getSubagentDetail(agentThreadId) {
+      return request(`/api/subagents/${encodeURIComponent(agentThreadId)}`);
+    },
+
     listSkills(cwd = '', forceReload = false) {
       const params = new URLSearchParams();
       if (cwd) params.set('cwd', cwd);

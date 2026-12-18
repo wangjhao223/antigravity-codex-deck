@@ -1237,6 +1237,16 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return fresh;
   }
 
+  async function getSubagentDetail(agentThreadId) {
+    if (typeof agentThreadId !== 'string' || !agentThreadId.trim()) {
+      throw httpError(400, 'agentThreadId is required', 'INVALID_SUBAGENT_ID');
+    }
+    if (typeof provider.readExternalThread !== 'function') {
+      throw httpError(501, '当前驱动不支持查看子代理详情', 'UNSUPPORTED');
+    }
+    return provider.readExternalThread({ threadId: agentThreadId.trim(), includeTurns: true });
+  }
+
   async function listSkills({ cwd = '', forceReload = false } = {}) {
     const skills = typeof provider.listSkills === 'function'
       ? await provider.listSkills({ cwd, forceReload }).catch(() => [])
@@ -1297,6 +1307,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     startSideChatTurn,
     abortSideChatTurn,
     resetSideChat,
+    getSubagentDetail,
     listSkills,
     listMcpServers,
     compactThread,

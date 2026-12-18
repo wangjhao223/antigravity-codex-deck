@@ -606,6 +606,16 @@ describe('sse & orchestrator', () => {
     assert.equal(resetState.turns.length, 0);
     assert.equal(resetState.sideProviderThreadId, null);
 
+    provider.readExternalThread = async ({ threadId }) => ({
+      id: threadId,
+      agentNickname: 'Kuhn',
+      model: 'dbcc/gpt-6.3-astra',
+      turns: [{ id: 'st1', status: 'completed', events: [{ type: 'text_delta', text: '你好' }] }],
+    });
+    const subDetail = await orchestrator.getSubagentDetail('01a28926-9634-78b1-9427-9f4c8c125cb5');
+    assert.equal(subDetail.agentNickname, 'Kuhn');
+    assert.equal(subDetail.turns[0].events[0].text, '你好');
+
     await orchestrator.shutdown();
   });
 });
