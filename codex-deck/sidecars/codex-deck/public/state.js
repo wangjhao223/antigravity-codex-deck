@@ -987,20 +987,35 @@ function getThreadTelemetry(state) {
           continue;
         }
         const key = agentThreadId || ev.callId || ev.id;
-        const prev = subagentMap.get(key) || {};
+        // If a v1 spawnAgent started with callId before receiverThreadIds arrived, merge and remove the placeholder
+        let placeholder = null;
+        if (agentThreadId && ev.callId && ev.callId !== agentThreadId && subagentMap.has(ev.callId)) {
+          placeholder = subagentMap.get(ev.callId);
+          subagentMap.delete(ev.callId);
+        }
+        const prev = subagentMap.get(key) || placeholder || {};
         const turnDone = turn.status === 'completed' || turn.status === 'aborted' || turn.status === 'failed';
-        let derivedStatus = ev.status || prev.status || 'running';
+        const stateFromMap = agentThreadId && ev.agentsStates && ev.agentsStates[agentThreadId]
+          ? ev.agentsStates[agentThreadId].status
+          : null;
+        let derivedStatus = stateFromMap || ev.status || prev.status || 'running';
         if (ev.tool === 'subAgentActivity') {
           if (ev.kind === 'completed') derivedStatus = 'completed';
           else if (ev.kind === 'failed' || ev.kind === 'errored') derivedStatus = 'failed';
           else if (ev.kind === 'started' || ev.kind === 'interacted') {
             derivedStatus = turnDone ? 'completed' : 'running';
           }
+        } else if (turnDone && (derivedStatus === 'inProgress' || derivedStatus === 'pendingInit' || derivedStatus === 'running')) {
+          derivedStatus = 'completed';
         }
+        const defaultLabel = agentThreadId ? `子代理 ${agentThreadId.slice(-6)}` : (ev.tool || '子代理');
+        const nextLabel = ev.agentPath
+          || (prev.label && prev.label !== 'spawnAgent' && prev.label !== 'wait' ? prev.label : '')
+          || defaultLabel;
         subagentMap.set(key, {
           id: key,
           agentThreadId: agentThreadId || prev.agentThreadId || '',
-          label: ev.agentPath || prev.label || ev.tool || '子代理',
+          label: nextLabel,
           status: derivedStatus,
           model: ev.model || prev.model || null,
           reasoningEffort: ev.reasoningEffort || prev.reasoningEffort || null,
