@@ -237,6 +237,18 @@
       return request(qs ? `/api/skills?${qs}` : '/api/skills');
     },
 
+    listCommands(cwd = '', forceReload = false) {
+      const params = new URLSearchParams();
+      if (cwd) params.set('cwd', cwd);
+      if (forceReload) params.set('forceReload', '1');
+      const qs = params.toString();
+      return request(qs ? `/api/commands?${qs}` : '/api/commands');
+    },
+
+    listPlugins() {
+      return request('/api/plugins');
+    },
+
     listMcpServers(threadId = '') {
       const qs = threadId ? `?threadId=${encodeURIComponent(threadId)}` : '';
       return request(`/api/mcp-servers${qs}`);

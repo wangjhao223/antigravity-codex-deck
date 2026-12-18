@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
+import { listSlashCommands } from './commands.mjs';
 import {
   createThreadWorktree,
   getWorktreeDiff,
@@ -1254,6 +1255,17 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return { skills };
   }
 
+  async function listCommands({ cwd = '', forceReload = false } = {}) {
+    return listSlashCommands({ provider, cwd, forceReload });
+  }
+
+  async function listPlugins() {
+    const plugins = typeof provider.listPlugins === 'function'
+      ? await provider.listPlugins().catch(() => [])
+      : [];
+    return { plugins };
+  }
+
   async function listMcpServers({ threadId = null } = {}) {
     let providerThreadId = null;
     if (threadId) {
@@ -1309,6 +1321,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     resetSideChat,
     getSubagentDetail,
     listSkills,
+    listCommands,
+    listPlugins,
     listMcpServers,
     compactThread,
     startReview,

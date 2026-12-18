@@ -35,7 +35,10 @@ let chatRenderRaf = null;
 let autoScrollEnabled = true;
 
 let hostWorkspacePaths = [];
+let builtinSlashCommands = [];
 let codexSkills = [];
+let customPrompts = [];
+let slashCommandsMeta = { cwd: '', fetchedAt: 0, loading: false, sources: null };
 let infoModal = null; // { title: string, items: Array<{ name, meta?, desc? }>, emptyText?: string } | null
 let archiveModalOpen = false;
 let selectedArchiveIds = new Set();
@@ -46,7 +49,7 @@ let slashMenu = {
   selectedIndex: 0,
 };
 
-const BUILTIN_SLASH_COMMANDS = [
+const FALLBACK_BUILTIN_SLASH_COMMANDS = [
   { name: 'btw', usage: '/btw <问题>', desc: '在侧边聊天快速追问（继承当前上下文，不污染主对话）', group: '内置命令', acceptsArgs: true },
   { name: 'side', usage: '/side [问题]', desc: '打开右侧「侧边聊天」面板并可选发送问题', group: '内置命令', acceptsArgs: true },
   { name: 'attach', usage: '/attach', desc: '选择本地文件或图片导入到当前对话', group: '内置命令', acceptsArgs: false },
@@ -59,38 +62,149 @@ const BUILTIN_SLASH_COMMANDS = [
   { name: 'diff', usage: '/diff', desc: '打开右侧「改动 Diff」面板', group: '内置命令', acceptsArgs: false },
   { name: 'status', usage: '/status', desc: '打开右侧「状态与子代理」面板并刷新', group: '内置命令', acceptsArgs: false },
   { name: 'mcp', usage: '/mcp', desc: '查看 Codex 已加载的 MCP 服务状态', group: '内置命令', acceptsArgs: false },
-  { name: 'skills', usage: '/skills', desc: '刷新并查看本机可用的 Codex Skills', group: '内置命令', acceptsArgs: false },
+  { name: 'skills', usage: '/skills', desc: '实时刷新并查看本机与插件的 Codex Skills', group: '内置命令', acceptsArgs: false },
+  { name: 'plugins', usage: '/plugins', desc: '查看 Codex 已安装的插件状态', group: '内置命令', acceptsArgs: false },
   { name: 'resume', usage: '/resume', desc: '复制终端恢复命令 codex resume', group: '内置命令', acceptsArgs: false },
   { name: 'rename', usage: '/rename <新标题>', desc: '重命名当前对话', group: '内置命令', acceptsArgs: true },
   { name: 'abort', usage: '/abort', desc: '中止当前正在运行的回合', group: '内置命令', acceptsArgs: false },
-  { name: 'help', usage: '/help', desc: '查看所有可用斜杠命令', group: '内置命令', acceptsArgs: false },
+  { name: 'help', usage: '/help', desc: '刷新并查看所有可用斜杠命令', group: '内置命令', acceptsArgs: false },
 ];
 
-async function loadCodexSkills({ cwd = '', forceReload = false } = {}) {
+function expandCustomPromptBody(body, rawArgs) {
+  const template = String(body || '');
+  const trimmedArgs = String(rawArgs || '').trim();
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < trimmedArgs.length; i += 1) {
+    const ch = trimmedArgs[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < trimmedArgs.length && trimmedArgs[i + 1] === quote) {
+        cur += trimmedArgs[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0) tokens.push(cur);
+
+  const named = new Map();
+  for (const tok of tokens) {
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx > 0) {
+      const k = tok.slice(0, eqIdx);
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+        named.set(k, tok.slice(eqIdx + 1));
+      }
+    }
+  }
+
+  let usedPlaceholder = false;
+  const expanded = template.replace(/\$\$|\$ARGUMENTS|\$([1-9])|\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, posDigit, namedKey) => {
+    if (full === '$$') return '$';
+    if (full === '$ARGUMENTS') {
+      usedPlaceholder = true;
+      return trimmedArgs;
+    }
+    if (posDigit) {
+      usedPlaceholder = true;
+      return tokens[Number(posDigit) - 1] ?? '';
+    }
+    if (namedKey && named.has(namedKey)) {
+      usedPlaceholder = true;
+      return named.get(namedKey);
+    }
+    return full;
+  });
+
+  if (!usedPlaceholder && trimmedArgs) {
+    return `${expanded}\n\n${trimmedArgs}`;
+  }
+  return expanded;
+}
+
+async function loadSlashCommands({ cwd = '', forceReload = false } = {}) {
+  const state = store.getState();
+  const targetCwd = cwd || getActiveThread(state)?.cwd || getActiveProject(state)?.rootPath || '';
+  if (slashCommandsMeta.loading && !forceReload && slashCommandsMeta.cwd === targetCwd) {
+    return;
+  }
+  slashCommandsMeta.loading = true;
   try {
-    const state = store.getState();
-    const targetCwd = cwd || getActiveThread(state)?.cwd || getActiveProject(state)?.rootPath || '';
-    const res = await api.listSkills(targetCwd, forceReload);
+    const res = await api.listCommands(targetCwd, forceReload);
+    if (Array.isArray(res?.builtin) && res.builtin.length > 0) {
+      builtinSlashCommands = res.builtin;
+    }
     codexSkills = Array.isArray(res?.skills) ? res.skills : [];
+    customPrompts = Array.isArray(res?.prompts) ? res.prompts : [];
+    slashCommandsMeta.cwd = targetCwd;
+    slashCommandsMeta.fetchedAt = Date.now();
+    slashCommandsMeta.sources = res?.sources || null;
     if (slashMenu.open) {
-      updateSlashMenuFromInput();
+      updateSlashMenuFromInput({ skipAutoRefresh: true });
     }
   } catch {
-    // Non-fatal if skills/list is unavailable in fallback mode.
+    // Fallback to legacy /api/skills if backend hasn't restarted yet
+    try {
+      const res = await api.listSkills(targetCwd, forceReload);
+      codexSkills = Array.isArray(res?.skills) ? res.skills : [];
+      slashCommandsMeta.cwd = targetCwd;
+      slashCommandsMeta.fetchedAt = Date.now();
+      if (slashMenu.open) {
+        updateSlashMenuFromInput({ skipAutoRefresh: true });
+      }
+    } catch {
+      // Non-fatal
+    }
+  } finally {
+    slashCommandsMeta.loading = false;
+  }
+}
+
+function maybeRefreshSlashCommands() {
+  const state = store.getState();
+  const targetCwd = getActiveThread(state)?.cwd || getActiveProject(state)?.rootPath || '';
+  const stale = (Date.now() - slashCommandsMeta.fetchedAt) > 2500;
+  const cwdChanged = targetCwd !== slashCommandsMeta.cwd;
+  if (!slashCommandsMeta.loading && (stale || cwdChanged)) {
+    void loadSlashCommands({ cwd: targetCwd, forceReload: true });
   }
 }
 
 function getAllSlashCandidates() {
+  const builtins = builtinSlashCommands.length > 0 ? builtinSlashCommands : FALLBACK_BUILTIN_SLASH_COMMANDS;
+  const promptItems = customPrompts.map((pr) => ({
+    name: pr.name,
+    shortName: pr.shortName,
+    usage: pr.usage || `/${pr.name}`,
+    desc: pr.desc || pr.path || '自定义 Prompt 命令',
+    group: pr.group || '自定义命令 (Prompts)',
+    isPrompt: true,
+    promptRecord: pr,
+    acceptsArgs: true,
+  }));
   const skillItems = codexSkills.map((sk) => ({
     name: sk.name,
     usage: `/${sk.name} [指令]`,
     desc: sk.description || 'Codex Skill',
-    group: 'Codex Skills',
+    group: sk.pluginId ? '插件 Skills' : 'Codex Skills',
     isSkill: true,
     skill: sk,
     acceptsArgs: true,
   }));
-  return [...BUILTIN_SLASH_COMMANDS, ...skillItems];
+  return [...promptItems, ...skillItems, ...builtins];
 }
 
 function closeSlashMenu() {
@@ -147,7 +261,7 @@ function renderSlashMenu() {
   activeEl?.scrollIntoView({ block: 'nearest' });
 }
 
-function updateSlashMenuFromInput() {
+function updateSlashMenuFromInput({ skipAutoRefresh = false } = {}) {
   if (!els?.composerInput) return;
   const val = els.composerInput.value;
   // Open only when input is a single token starting with '/' (no whitespace or second slash)
@@ -155,12 +269,17 @@ function updateSlashMenuFromInput() {
     closeSlashMenu();
     return;
   }
+  if (!skipAutoRefresh) {
+    maybeRefreshSlashCommands();
+  }
   const q = val.slice(1).toLowerCase();
   const all = getAllSlashCandidates();
   const filtered = all.filter((item) => {
     if (!q) return true;
-    return item.name.toLowerCase().includes(q) || (item.desc || '').toLowerCase().includes(q);
-  }).slice(0, 14);
+    return item.name.toLowerCase().includes(q)
+      || (item.shortName || '').toLowerCase().includes(q)
+      || (item.desc || '').toLowerCase().includes(q);
+  }).slice(0, 30);
 
   if (filtered.length === 0) {
     closeSlashMenu();
@@ -435,13 +554,13 @@ async function tryExecuteSlashCommand(rawInput) {
 
     case 'skills':
       clearInput();
-      await loadCodexSkills({ forceReload: true });
+      await loadSlashCommands({ forceReload: true });
       infoModal = {
         title: `Codex Skills (${codexSkills.length})`,
         emptyText: '当前工作区与 ~/.codex 中未发现启用的 Skill。',
         items: codexSkills.map((sk) => ({
           name: `/${sk.name}`,
-          meta: sk.scope || 'user',
+          meta: sk.pluginId ? `插件 ${sk.pluginId}` : (sk.scope || 'user'),
           desc: sk.description || sk.path,
         })),
       };
@@ -449,8 +568,30 @@ async function tryExecuteSlashCommand(rawInput) {
       store.notify(true);
       return true;
 
+    case 'plugins':
+      clearInput();
+      try {
+        const res = await api.listPlugins();
+        const plugins = Array.isArray(res?.plugins) ? res.plugins : [];
+        infoModal = {
+          title: `Codex 已安装插件 (${plugins.length})`,
+          emptyText: '当前 Codex 配置下未检测到已安装的插件。',
+          items: plugins.map((p) => ({
+            name: p.displayName || p.name,
+            meta: `${p.enabled ? '已启用' : '未启用'}${p.version ? ` · v${p.version}` : ''}${p.marketplace ? ` · ${p.marketplace}` : ''}`,
+            desc: p.description || p.id,
+          })),
+        };
+        lastSig.modal = '';
+        store.notify(true);
+      } catch (err) {
+        showToast(err?.message || '查询 Codex 插件失败', 'error');
+      }
+      return true;
+
     case 'help':
       clearInput();
+      await loadSlashCommands({ forceReload: true });
       infoModal = {
         title: '可用斜杠命令（/）',
         items: getAllSlashCandidates().map((c) => ({
@@ -464,7 +605,31 @@ async function tryExecuteSlashCommand(rawInput) {
       return true;
 
     default: {
-      // Check if it matches an installed Codex Skill
+      // 1. Check dynamically scanned custom prompt markdown files (~/.codex/prompts/*.md & <cwd>/.codex/prompts/*.md)
+      const promptMatch = customPrompts.find(
+        (pr) => pr.name.toLowerCase() === cmd || (pr.shortName && pr.shortName.toLowerCase() === cmd)
+      );
+      if (promptMatch) {
+        clearInput();
+        try {
+          const targetThread = await ensureActiveThreadForCommand(state);
+          if (!targetThread) return true;
+          autoScrollEnabled = true;
+          const expandedText = expandCustomPromptBody(promptMatch.body, args);
+          const res = await api.startTurn(targetThread.id, expandedText);
+          if (res?.turn) {
+            store.upsertTurn(targetThread.id, res.turn);
+          }
+          targetThread.status = 'running';
+          store.notify(true);
+          scrollToBottom(true);
+        } catch (err) {
+          showToast(err?.message || `执行自定义命令 /${promptMatch.name} 失败`, 'error');
+        }
+        return true;
+      }
+
+      // 2. Check dynamically loaded Codex Skills (including plugin skills)
       const skill = codexSkills.find((sk) => sk.name.toLowerCase() === cmd);
       if (skill) {
         clearInput();
@@ -1399,7 +1564,7 @@ async function runBootstrap() {
     if (!sseClient) {
       startSseStream();
     }
-    void loadCodexSkills();
+    void loadSlashCommands();
     if (state.activeThreadId) {
       await loadThreadDetail(state.activeThreadId, { silent: true });
       const activeThread = state.threads.find((t) => t.id === state.activeThreadId);

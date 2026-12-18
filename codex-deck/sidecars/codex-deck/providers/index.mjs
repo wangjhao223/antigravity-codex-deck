@@ -237,6 +237,20 @@ export function createCodexProvider({
       }
     },
 
+    async listPlugins() {
+      const bin = resolveBinary();
+      if (!bin && !customAppAdapter) return [];
+      try {
+        const adapter = await selectAdapter();
+        if (typeof adapter.listPlugins === 'function') {
+          return await adapter.listPlugins();
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    },
+
     async listMcpServers(params) {
       const bin = resolveBinary();
       if (!bin && !customAppAdapter) return [];

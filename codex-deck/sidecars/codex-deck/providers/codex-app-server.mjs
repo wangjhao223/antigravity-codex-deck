@@ -1153,11 +1153,38 @@ export class CodexAppServerAdapter {
           description: s.interface?.shortDescription || s.shortDescription || s.description || '',
           path: s.path || '',
           scope: s.scope || 'user',
+          pluginId: s.pluginId || null,
         });
       }
     }
     skills.sort((a, b) => a.name.localeCompare(b.name));
     return skills;
+  }
+
+  async listPlugins() {
+    await this.ensureReady();
+    const res = await this._sendRequest('plugin/installed', {});
+    const marketplaces = Array.isArray(res?.marketplaces) ? res.marketplaces : [];
+    const plugins = [];
+    for (const mp of marketplaces) {
+      const mpName = mp?.interface?.displayName || mp?.name || 'unknown';
+      const list = Array.isArray(mp?.plugins) ? mp.plugins : [];
+      for (const p of list) {
+        if (!p || !p.id) continue;
+        plugins.push({
+          id: p.id,
+          name: p.name || p.id,
+          displayName: p.interface?.displayName || p.name || p.id,
+          description: p.interface?.shortDescription || p.interface?.longDescription || '',
+          version: p.localVersion || p.version || null,
+          enabled: Boolean(p.enabled),
+          installed: Boolean(p.installed),
+          marketplace: mpName,
+        });
+      }
+    }
+    plugins.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.displayName.localeCompare(b.displayName));
+    return plugins;
   }
 
   async listMcpServers({ threadId = null } = {}) {

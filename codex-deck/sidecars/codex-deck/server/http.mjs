@@ -321,6 +321,22 @@ const API_ROUTES = [
   },
   {
     method: 'GET',
+    pattern: /^\/api\/commands$/,
+    status: 200,
+    handler: ({ url, orchestrator }) => {
+      const cwd = url.searchParams.get('cwd') || '';
+      const forceReload = url.searchParams.get('forceReload') === 'true' || url.searchParams.get('forceReload') === '1';
+      return orchestrator.listCommands({ cwd, forceReload });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/plugins$/,
+    status: 200,
+    handler: ({ orchestrator }) => orchestrator.listPlugins(),
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/mcp-servers$/,
     status: 200,
     handler: ({ url, orchestrator }) => {
