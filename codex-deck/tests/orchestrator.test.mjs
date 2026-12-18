@@ -616,6 +616,12 @@ describe('sse & orchestrator', () => {
     assert.equal(subDetail.agentNickname, 'Kuhn');
     assert.equal(subDetail.turns[0].events[0].text, '你好');
 
+    // Archived threads must still be included in bootstrap() so reopening shows the archive list
+    orchestrator.updateThread(thread.id, { archived: true });
+    const bootWithArchived = await orchestrator.bootstrap();
+    const archivedFound = bootWithArchived.threads.find((t) => t.id === thread.id);
+    assert.equal(archivedFound?.archived, true);
+
     await orchestrator.shutdown();
   });
 });

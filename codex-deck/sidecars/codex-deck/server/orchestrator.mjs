@@ -176,7 +176,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       codex,
       models: Array.isArray(models) ? models : [],
       projects: store.listProjects(),
-      threads: store.listThreads(),
+      threads: store.listThreads({ includeArchived: true }),
       pendingApprovals: Array.from(pendingApprovals.values()),
     };
   }

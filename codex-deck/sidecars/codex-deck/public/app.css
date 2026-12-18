@@ -2813,6 +2813,115 @@ body.is-col-resizing {
   min-width: 0;
 }
 
+/* Dedicated Archived Threads Modal */
+.archive-open-btn {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 7px;
+  color: var(--muted);
+}
+
+.archive-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.archive-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.archive-row:hover {
+  background: var(--hover);
+  border-color: var(--card-line);
+}
+
+.archive-row.is-selected {
+  border-color: color-mix(in srgb, var(--pri) 50%, var(--line));
+  background: color-mix(in srgb, var(--pri) 6%, var(--bg));
+}
+
+.archive-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.archive-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--pri);
+  cursor: pointer;
+}
+
+.archive-row-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.archive-row-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.archive-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.archive-footer {
+  justify-content: space-between;
+}
+
+.archive-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .subagent-head {
   display: flex;
   align-items: center;

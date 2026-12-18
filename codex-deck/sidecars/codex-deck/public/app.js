@@ -37,6 +37,8 @@ let autoScrollEnabled = true;
 let hostWorkspacePaths = [];
 let codexSkills = [];
 let infoModal = null; // { title: string, items: Array<{ name, meta?, desc? }>, emptyText?: string } | null
+let archiveModalOpen = false;
+let selectedArchiveIds = new Set();
 let slashMenu = {
   open: false,
   query: '',
@@ -2048,7 +2050,7 @@ function renderSidebar(state) {
     const groups = [];
     for (const proj of state.projects) {
       const projThreads = state.threads.filter(
-        (t) => t.projectId === proj.id && (state.showArchived || !t.archived),
+        (t) => t.projectId === proj.id && !t.archived,
       );
       const isActiveProj = state.activeProjectId === proj.id;
 
@@ -2134,8 +2136,9 @@ function renderSidebar(state) {
     if (archivedCount > 0) {
       groups.push(`
         <div class="sidebar-archive-toggle">
-          <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-show-archived">
-            ${state.showArchived ? '隐藏已归档' : `显示已归档 (${archivedCount})`}
+          <button type="button" class="btn btn-ghost btn-xs archive-open-btn" data-action="open-archive-modal" title="打开独立归档列表，查看或恢复已归档对话">
+            ${ICONS.archive}
+            <span>已归档对话 (${archivedCount})</span>
           </button>
         </div>
       `);
@@ -3808,15 +3811,19 @@ function renderDiffDrawer(state) {
 }
 
 function renderModalLayer(state) {
+  const archivedThreads = state.threads.filter((t) => t.archived);
+  const archivedIdsSig = archivedThreads.map((t) => `${t.id}:${t.title}:${selectedArchiveIds.has(t.id) ? 1 : 0}`).join(',');
   const modalKey = state.addProjectModalOpen
     ? `add-proj:${state.codex?.codexHome || ''}:${folderBrowser.version}:${hostWorkspacePaths.join('|')}`
     : state.deleteThreadTarget
       ? `del-thread:${state.deleteThreadTarget.id}`
       : state.patchModal
         ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
-        : infoModal
-          ? `info:${infoModal.title}:${infoModal.items.length}`
-          : 'none';
+        : archiveModalOpen
+          ? `archive:${archivedIdsSig}`
+          : infoModal
+            ? `info:${infoModal.title}:${infoModal.items.length}`
+            : 'none';
 
   if (modalKey === lastSig.modal) return;
   lastSig.modal = modalKey;
@@ -3959,6 +3966,87 @@ function renderModalLayer(state) {
         <div class="modal-footer">
           <button type="button" class="btn btn-xs" data-action="copy-patch">复制 Patch</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="download-patch">下载 .patch</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (archiveModalOpen) {
+    const projectMap = new Map(state.projects.map((p) => [p.id, p]));
+    const validIds = new Set(archivedThreads.map((t) => t.id));
+    for (const id of Array.from(selectedArchiveIds)) {
+      if (!validIds.has(id)) selectedArchiveIds.delete(id);
+    }
+    const allSelected = archivedThreads.length > 0 && archivedThreads.every((t) => selectedArchiveIds.has(t.id));
+    const selectedCount = selectedArchiveIds.size;
+
+    const listHtml = archivedThreads.length === 0
+      ? '<div class="drawer-empty">当前没有已归档的对话</div>'
+      : `
+        <div class="archive-list">
+          ${archivedThreads.map((t) => {
+            const proj = projectMap.get(t.projectId);
+            const checked = selectedArchiveIds.has(t.id);
+            return `
+              <div class="archive-row ${checked ? 'is-selected' : ''}">
+                <label class="archive-check-wrap">
+                  <input
+                    type="checkbox"
+                    class="archive-checkbox"
+                    data-action="toggle-archive-select"
+                    data-thread-id="${escapeHtml(t.id)}"
+                    ${checked ? 'checked' : ''}
+                  >
+                </label>
+                <button
+                  type="button"
+                  class="archive-row-main"
+                  data-action="preview-archived-thread"
+                  data-thread-id="${escapeHtml(t.id)}"
+                  title="点击预览该对话内容"
+                >
+                  <div class="archive-row-title">${escapeHtml(t.title || '新对话')}</div>
+                  <div class="archive-row-meta">
+                    ${proj ? `<span class="badge badge-neutral">${escapeHtml(proj.name)}</span>` : ''}
+                    ${t.model && t.model !== 'default' ? `<span class="mono-stat">${escapeHtml(t.model)}</span>` : ''}
+                    <span>${escapeHtml(formatTime(t.updatedAt || t.createdAt))}</span>
+                  </div>
+                </button>
+                <div class="archive-row-actions">
+                  <button type="button" class="btn btn-xs" data-action="restore-archived-one" data-thread-id="${escapeHtml(t.id)}" title="恢复到活跃列表">恢复</button>
+                  <button type="button" class="mini-icon-btn is-danger" data-action="ask-delete-thread" data-thread-id="${escapeHtml(t.id)}" title="彻底删除">${ICONS.close}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+    els.modalLayer.innerHTML = `
+      <div class="modal-card is-folder-picker" role="dialog" aria-modal="true" aria-label="已归档对话列表">
+        <div class="modal-header">
+          <h3>已归档对话 (${archivedThreads.length})</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
+        </div>
+        ${archivedThreads.length > 0
+          ? `<div class="archive-toolbar">
+              <label class="worktree-toggle">
+                <input type="checkbox" data-action="toggle-archive-select-all" ${allSelected ? 'checked' : ''}>
+                <span>全选 (${selectedCount}/${archivedThreads.length})</span>
+              </label>
+              <span class="meta-dim">点击标题可预览内容，勾选后可批量恢复</span>
+            </div>`
+          : ''}
+        ${listHtml}
+        <div class="modal-footer archive-footer">
+          <button type="button" class="btn btn-xs" data-action="close-modal">关闭</button>
+          <div class="archive-footer-right">
+            ${archivedThreads.length > 0
+              ? `<button type="button" class="btn btn-xs" data-action="restore-archived-all">全部恢复</button>`
+              : ''}
+            <button type="button" class="btn btn-primary btn-xs" data-action="restore-archived-selected" ${selectedCount === 0 ? 'disabled' : ''}>恢复所选${selectedCount > 0 ? ` (${selectedCount})` : ''}</button>
+          </div>
         </div>
       </div>
     `;
@@ -4507,6 +4595,7 @@ function bindGlobalEvents() {
         state.addProjectModalOpen = false;
         state.deleteThreadTarget = null;
         state.patchModal = null;
+        archiveModalOpen = false;
         infoModal = null;
         store.notify(true);
         break;
@@ -4555,11 +4644,97 @@ function bindGlobalEvents() {
         const t = state.threads.find((item) => item.id === tid);
         if (!t) break;
         try {
-          const updated = await api.updateThread(tid, { archived: !t.archived });
+          const nextArchived = !t.archived;
+          const updated = await api.updateThread(tid, { archived: nextArchived });
           store.upsertThread(updated);
+          if (nextArchived && state.activeThreadId === tid) {
+            const next = state.threads.find((item) => item.projectId === t.projectId && !item.archived && item.id !== tid) || null;
+            state.activeThreadId = next ? next.id : null;
+            store.notify(true);
+          }
+          showToast(nextArchived ? '已归档，可在左侧底部「已归档对话」列表中恢复' : '已恢复到活跃对话列表', 'success');
         } catch (err) {
           showToast(err?.message || '更新归档状态失败', 'error');
         }
+        break;
+      }
+      case 'open-archive-modal':
+        archiveModalOpen = true;
+        selectedArchiveIds.clear();
+        lastSig.modal = '';
+        store.notify(true);
+        break;
+      case 'toggle-archive-select': {
+        const tid = actionEl.getAttribute('data-thread-id');
+        if (!tid) break;
+        if (selectedArchiveIds.has(tid)) selectedArchiveIds.delete(tid);
+        else selectedArchiveIds.add(tid);
+        lastSig.modal = '';
+        store.notify(true);
+        break;
+      }
+      case 'toggle-archive-select-all': {
+        const archived = state.threads.filter((t) => t.archived);
+        const allSel = archived.length > 0 && archived.every((t) => selectedArchiveIds.has(t.id));
+        selectedArchiveIds.clear();
+        if (!allSel) {
+          for (const t of archived) selectedArchiveIds.add(t.id);
+        }
+        lastSig.modal = '';
+        store.notify(true);
+        break;
+      }
+      case 'preview-archived-thread': {
+        const tid = actionEl.getAttribute('data-thread-id');
+        if (!tid) break;
+        archiveModalOpen = false;
+        closeSubagentInspector();
+        selectThread(tid);
+        store.notify(true);
+        showToast('正在预览已归档对话（如需放回侧栏请在归档列表中恢复）');
+        break;
+      }
+      case 'restore-archived-one': {
+        const tid = actionEl.getAttribute('data-thread-id');
+        if (!tid) break;
+        try {
+          const updated = await api.updateThread(tid, { archived: false });
+          store.upsertThread(updated);
+          selectedArchiveIds.delete(tid);
+          if (state.threads.every((t) => !t.archived)) {
+            archiveModalOpen = false;
+          }
+          lastSig.modal = '';
+          store.notify(true);
+          showToast(`已恢复对话「${updated.title || '新对话'}」`, 'success');
+        } catch (err) {
+          showToast(err?.message || '恢复对话失败', 'error');
+        }
+        break;
+      }
+      case 'restore-archived-selected':
+      case 'restore-archived-all': {
+        const ids = action === 'restore-archived-all'
+          ? state.threads.filter((t) => t.archived).map((t) => t.id)
+          : Array.from(selectedArchiveIds);
+        if (ids.length === 0) break;
+        let restored = 0;
+        for (const tid of ids) {
+          try {
+            const updated = await api.updateThread(tid, { archived: false });
+            store.upsertThread(updated);
+            selectedArchiveIds.delete(tid);
+            restored += 1;
+          } catch {
+            // continue restoring others
+          }
+        }
+        if (state.threads.every((t) => !t.archived)) {
+          archiveModalOpen = false;
+        }
+        lastSig.modal = '';
+        store.notify(true);
+        showToast(`已恢复 ${restored} 个对话`, 'success');
         break;
       }
       case 'ask-delete-thread': {
@@ -4893,6 +5068,7 @@ function bindGlobalEvents() {
       state.addProjectModalOpen = false;
       state.deleteThreadTarget = null;
       state.patchModal = null;
+      archiveModalOpen = false;
       infoModal = null;
       store.notify(true);
     }
