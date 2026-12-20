@@ -22,14 +22,8 @@
   --cd-user-bubble-border: #b6c8de;
   --cd-user-bubble-fg: #142030;
 
-  --cd-font-sans: var(
-    --font-family,
-    var(--font-sans, "Google Sans Flex", "Google Sans", "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", system-ui, -apple-system, sans-serif)
-  );
-  --cd-font-mono: var(
-    --editor-font-family,
-    var(--font-mono, "Google Sans Code", "Cascadia Mono", "JetBrains Mono", Consolas, "SFMono-Regular", ui-monospace, monospace)
-  );
+  --cd-font-sans: "PingFang SC", "SF Pro Text", -apple-system, "Noto Sans SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --cd-font-mono: "Cascadia Mono", "Ubuntu Sans Mono", "Google Sans Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
 
   /* Antigravity type scale (+1 step for comfortable readability) */
   --text-2xs: 12px;
@@ -124,6 +118,9 @@ body {
   overflow: hidden;
   font-family: var(--cd-font-sans);
   font-size: var(--text-base);
+  font-weight: 460;
+  font-optical-sizing: auto;
+  font-synthesis-weight: auto;
   line-height: 1.55;
   background: var(--background, var(--cd-fb-background));
   color: var(--foreground, var(--cd-fb-foreground));
@@ -177,7 +174,14 @@ input,
 select,
 textarea {
   font: inherit;
+  font-family: inherit;
+  font-weight: inherit;
   color: inherit;
+}
+
+strong,
+b {
+  font-weight: 640;
 }
 
 button {
@@ -302,7 +306,7 @@ details[open] > summary .ui-icon-chevron {
   color: var(--fg);
   padding: 0 12px;
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: 520;
   line-height: 1;
   white-space: nowrap;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
@@ -514,7 +518,7 @@ details[open] > summary .ui-icon-chevron {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  font-weight: 640;
   font-size: var(--text-base);
   letter-spacing: -0.01em;
   min-width: 0;
@@ -602,7 +606,7 @@ details[open] > summary .ui-icon-chevron {
   padding: 2px 0;
   text-align: left;
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: 620;
   color: var(--muted);
 }
 
@@ -745,7 +749,7 @@ details[open] > summary .ui-icon-chevron {
   flex: 1;
   min-width: 0;
   font-size: var(--text-sm);
-  font-weight: 450;
+  font-weight: 500;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1337,7 +1341,7 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .topbar-title {
-  font-weight: 600;
+  font-weight: 640;
   font-size: var(--text-base);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1471,7 +1475,7 @@ details[open] > summary .ui-icon-chevron {
 .draft-card h2 {
   margin: 0;
   font-size: var(--text-xl);
-  font-weight: 600;
+  font-weight: 650;
   letter-spacing: -0.015em;
   line-height: 1.35;
 }
@@ -1773,7 +1777,7 @@ details[open] > summary .ui-icon-chevron {
 .activity-group-title {
   min-width: 0;
   color: inherit;
-  font-weight: 400;
+  font-weight: 460;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2037,7 +2041,7 @@ details[open] > summary .ui-icon-chevron {
 
 .thinking-inline-body strong {
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 640;
 }
 
 .cmd-status-dot {
@@ -2197,7 +2201,7 @@ details[open] > summary .ui-icon-chevron {
 .event-markdown h3,
 .event-markdown h4 {
   margin: 22px 0 10px;
-  font-weight: 700;
+  font-weight: 660;
   line-height: 1.38;
   letter-spacing: -0.015em;
   color: var(--fg);
@@ -2298,7 +2302,7 @@ body.vscode-dark .md-file-chip {
 
 .md-file-parent {
   color: color-mix(in srgb, currentColor 72%, var(--muted));
-  font-weight: 400;
+  font-weight: 460;
 }
 
 .md-file-icon {
@@ -2396,7 +2400,7 @@ body.vscode-dark .md-file-chip {
 
 .md-table thead th {
   text-align: left;
-  font-weight: 600;
+  font-weight: 620;
   color: var(--fg);
   padding: 10px 14px 10px 4px;
   border-bottom: 1px solid var(--card-line);
@@ -3268,7 +3272,7 @@ body.is-col-resizing {
 .panel-tab.is-active {
   background: var(--press);
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 620;
 }
 
 .inspector-section {
@@ -3293,7 +3297,7 @@ body.is-col-resizing {
   align-items: center;
   gap: 6px;
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: 620;
   color: var(--fg);
 }
 
@@ -4019,7 +4023,7 @@ body.is-col-resizing {
 .modal-header h3 {
   margin: 0;
   font-size: var(--text-lg);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .modal-footer {
