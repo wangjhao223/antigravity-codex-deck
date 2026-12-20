@@ -4017,9 +4017,6 @@ function renderSidebarStatusDock(state) {
   els.statusDock.classList.toggle('is-collapsed', statusDockCollapsed);
 
   const thread = getActiveThread(state);
-  const project = thread
-    ? state.projects.find((p) => p.id === thread.projectId) || getActiveProject(state)
-    : getActiveProject(state);
   const telemetry = getThreadTelemetry(state);
   const activeApprovals = getActivePendingApprovals(state);
   const runningThreadsCount = state.threads.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length;
@@ -4041,23 +4038,7 @@ function renderSidebarStatusDock(state) {
           state.codex.binPath,
         ]
       : null,
-    project: project
-      ? [project.id, project.name, project.rootPath, project.isGitRepo, project.headBranch, project.defaultBranch]
-      : null,
-    thread: thread
-      ? [
-          thread.id,
-          thread.cwd,
-          thread.model,
-          thread.reasoningEffort,
-          thread.permissionMode,
-          thread.workspaceMode,
-          thread.worktreeBranch,
-          thread.providerThreadId,
-          thread.status,
-        ]
-      : null,
-    draft: [state.draft.model, state.draft.reasoningEffort, state.draft.permissionMode],
+    threadId: thread?.id || '',
     runningThreadsCount,
     pendingApprovals: activeApprovals.length,
     telemetry,
@@ -4124,7 +4105,7 @@ function renderSidebarStatusDock(state) {
           ${telemetry.subagents.length > 0
             ? `<span class="status-dock-pill ${runningSubagentCount > 0 ? 'is-running' : ''}" title="${runningSubagentCount > 0 ? `子代理 ${runningSubagentCount} 运行中 / 共 ${telemetry.subagents.length}` : `子代理 ${telemetry.subagents.length}`}">${ICONS.agents}<span>${telemetry.subagents.length}</span></span>`
             : ''}
-          ${totalTokens > 0
+          ${statusDockCollapsed && totalTokens > 0
             ? `<span class="status-dock-pill is-token" title="累计 Token ${totalTokens}">${formatCompactNumber(totalTokens)}</span>`
             : ''}
           <span class="status-dock-chevron">${ICONS.chevronDown}</span>
@@ -4192,41 +4173,24 @@ function renderSidebarStatusDock(state) {
   const cw = telemetry.usage.contextWindow;
   const usedForCw = telemetry.usage.lastTotalTokens || totalTokens;
   const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
+  const cwLevelCls = cwPct > 90 ? 'is-danger' : cwPct > 75 ? 'is-high' : '';
   const contextHtml = cw > 0
     ? `
       <div class="dock-context" title="上下文窗口 ${formatCompactNumber(usedForCw)} / ${formatCompactNumber(cw)} (${cwPct}%)">
-        <div class="context-meter-track">
-          <div class="context-meter-fill ${cwPct > 80 ? 'is-high' : ''}" style="width:${cwPct}%"></div>
+        <div class="dock-context-head">
+          <span class="dock-usage-label">上下文</span>
+          <span class="dock-context-nums mono-stat">
+            <span class="dock-context-used">${formatCompactNumber(usedForCw)}</span><span class="dock-context-cap">/${formatCompactNumber(cw)}</span><span class="dock-context-sep">·</span><strong class="dock-context-pct ${cwLevelCls}">${cwPct}%</strong>
+          </span>
         </div>
-        <span class="dock-context-pct mono-stat">${cwPct}%</span>
+        <div class="context-meter-track">
+          <div class="context-meter-fill ${cwLevelCls}" style="width:${cwPct}%"></div>
+        </div>
       </div>
     `
     : '';
-  const cachedPart = telemetry.usage.cachedTokens > 0
-    ? ` · 缓 ${formatCompactNumber(telemetry.usage.cachedTokens)}`
-    : '';
+  const tokenTip = `输入 ${telemetry.usage.inputTokens} / 输出 ${telemetry.usage.outputTokens}${telemetry.usage.cachedTokens > 0 ? ` / 缓存 ${telemetry.usage.cachedTokens}` : ''}`;
   const cmdTip = `命令共 ${telemetry.commands.total} 条（运行中 ${telemetry.commands.running} / 成功 ${telemetry.commands.ok} / 失败 ${telemetry.commands.failed}）`;
-
-  // Workspace & Quick Actions block
-  const cwdPath = thread?.cwd || project?.rootPath || '';
-  const wsDisplay = cwdPath || project?.name || '未选择项目';
-  const isWorktree = Boolean(thread?.workspaceMode === 'worktree' && thread?.worktreeBranch);
-  const gitBranchLabel = isWorktree
-    ? thread.worktreeBranch
-    : project?.isGitRepo
-      ? (project.headBranch || project.defaultBranch || 'Git')
-      : '';
-  const modelSlug = thread ? (thread.model || 'default') : (state.draft.model || 'default');
-  const effortVal = thread ? (thread.reasoningEffort || '') : (state.draft.reasoningEffort || '');
-  const permVal = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
-  const permShort = (PERMISSION_MODES.find((p) => p.value === permVal) || PERMISSION_MODES[0]).shortLabel;
-  const configSummary = `${modelSlug} · ${effortVal || '默认'} · ${permShort}`;
-
-  const actionButtons = [
-    cwdPath ? `<button type="button" class="dock-action-btn" data-action="copy-cwd" data-path="${escapeHtml(cwdPath)}" title="复制工作目录路径">${ICONS.copy}<span>复制路径</span></button>` : '',
-    thread?.providerThreadId ? `<button type="button" class="dock-action-btn" data-action="copy-resume" title="复制终端恢复命令">${ICONS.terminal}<span>resume</span></button>` : '',
-    thread && telemetry.turnsCount > 0 ? `<button type="button" class="dock-action-btn" data-action="copy-summary" title="复制当前对话摘要">${ICONS.copy}<span>摘要</span></button>` : '',
-  ].filter(Boolean).join('');
 
   els.statusDock.innerHTML = `
     ${headerHtml}
@@ -4235,27 +4199,29 @@ function renderSidebarStatusDock(state) {
 
       <div class="dock-section dock-activity">
         <div class="dock-metrics">
-          <span class="dock-metric">回合 <strong>${telemetry.turnsCount}</strong></span>
-          <span class="dock-metric ${telemetry.commands.running > 0 ? 'is-running' : ''}" title="${escapeHtml(cmdTip)}">命令 <strong>${telemetry.commands.total}</strong>${telemetry.commands.running > 0 ? '<span class="cmd-status-dot is-running"></span>' : ''}</span>
-          <button type="button" class="dock-metric is-clickable" data-action="set-right-tab" data-tab="diff" ${thread ? '' : 'disabled'} title="查看改动 Diff">改动 <strong>${telemetry.filesChangedCount}</strong></button>
+          <span class="dock-metric"><span>回合</span><strong>${telemetry.turnsCount}</strong></span>
+          <span class="dock-metric ${telemetry.commands.running > 0 ? 'is-running' : ''}" title="${escapeHtml(cmdTip)}"><span>命令</span><span class="dock-metric-val"><strong>${telemetry.commands.total}</strong>${telemetry.commands.running > 0 ? '<span class="cmd-status-dot is-running"></span>' : ''}</span></span>
+          <button type="button" class="dock-metric is-clickable" data-action="set-right-tab" data-tab="diff" ${thread ? '' : 'disabled'} title="查看改动 Diff"><span>改动</span><strong>${telemetry.filesChangedCount}</strong></button>
           ${activeApprovals.length > 0
-            ? `<span class="dock-metric is-warn">审批 <strong>${activeApprovals.length}</strong></span>`
-            : `<span class="dock-metric ${runningThreadsCount > 0 ? 'is-running' : ''}">后台 <strong>${runningThreadsCount}</strong></span>`}
+            ? `<span class="dock-metric is-warn"><span>审批</span><strong>${activeApprovals.length}</strong></span>`
+            : `<span class="dock-metric ${runningThreadsCount > 0 ? 'is-running' : ''}"><span>后台</span><strong>${runningThreadsCount}</strong></span>`}
         </div>
-        ${contextHtml}
-        <div class="dock-tokens">
-          <span class="dock-tokens-total mono-stat">Token <strong>${formatCompactNumber(totalTokens)}</strong></span>
-          <span class="dock-tokens-split mono-stat" title="输入 ${telemetry.usage.inputTokens} / 输出 ${telemetry.usage.outputTokens}${telemetry.usage.cachedTokens > 0 ? ` / 缓存 ${telemetry.usage.cachedTokens}` : ''}">入 ${formatCompactNumber(telemetry.usage.inputTokens)} / 出 ${formatCompactNumber(telemetry.usage.outputTokens)}${cachedPart}</span>
+        <div class="dock-usage-card">
+          ${contextHtml}
+          <div class="dock-tokens">
+            <div class="dock-tokens-head">
+              <span class="dock-usage-label">Token</span>
+              <strong class="dock-tokens-total mono-stat" title="累计 Token ${totalTokens}">${formatCompactNumber(totalTokens)}</strong>
+            </div>
+            <div class="dock-token-breakdown" title="${escapeHtml(tokenTip)}">
+              <span class="dock-token-chip">入 <strong>${formatCompactNumber(telemetry.usage.inputTokens)}</strong></span>
+              <span class="dock-token-chip">出 <strong>${formatCompactNumber(telemetry.usage.outputTokens)}</strong></span>
+              ${telemetry.usage.cachedTokens > 0
+                ? `<span class="dock-token-chip">缓 <strong>${formatCompactNumber(telemetry.usage.cachedTokens)}</strong></span>`
+                : ''}
+            </div>
+          </div>
         </div>
-      </div>
-
-      <div class="dock-section dock-workspace">
-        <div class="dock-ws-row">
-          <span class="dock-cwd mono-stat" title="${escapeHtml(cwdPath || project?.name || '')}">${escapeHtml(wsDisplay)}</span>
-          ${gitBranchLabel ? `<span class="dock-git-chip ${isWorktree ? 'is-worktree' : ''}" title="${escapeHtml(gitBranchLabel)}">${escapeHtml(gitBranchLabel)}</span>` : ''}
-        </div>
-        <div class="dock-ws-meta" title="${escapeHtml(configSummary)}">${escapeHtml(configSummary)}</div>
-        ${actionButtons ? `<div class="dock-actions">${actionButtons}</div>` : ''}
       </div>
     </div>
   `;

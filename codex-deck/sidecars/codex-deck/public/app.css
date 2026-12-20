@@ -838,6 +838,8 @@ details[open] > summary .ui-icon-chevron {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  container-type: inline-size;
+  container-name: status-dock;
 }
 
 .status-dock-header {
@@ -1092,15 +1094,17 @@ details[open] > summary .ui-icon-chevron {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 3px 6px;
+  gap: 4px 10px;
   min-width: 0;
 }
 
 .dock-metric {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+  font-family: var(--cd-font-sans);
   font-size: 12px;
+  font-weight: 460;
   color: var(--muted);
   background: transparent;
   border: none;
@@ -1108,10 +1112,19 @@ details[open] > summary .ui-icon-chevron {
   padding: 1px 3px;
   line-height: 1.35;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.dock-metric-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
 .dock-metric strong {
   font-family: var(--cd-font-mono);
+  font-size: 11px;
   font-weight: 600;
   color: var(--fg);
 }
@@ -1144,134 +1157,198 @@ details[open] > summary .ui-icon-chevron {
   color: var(--warn);
 }
 
-.dock-context {
+.dock-usage-card {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 2px;
+  flex-direction: column;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--fill) 48%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  min-width: 0;
 }
 
-.dock-context .context-meter-track {
-  flex: 1;
-  height: 4px;
+.dock-usage-label {
+  font-family: var(--cd-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.dock-context {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dock-context-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dock-context-nums {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+
+.dock-context-used {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.dock-context-cap {
+  color: var(--muted);
+}
+
+.dock-context-sep {
+  display: none;
+  margin: 0 3px;
+  color: var(--muted);
 }
 
 .dock-context-pct {
   flex-shrink: 0;
+  margin-left: 6px;
   font-size: 11px;
-  color: var(--muted);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.dock-context-pct.is-high {
+  color: var(--warn);
+}
+
+.dock-context-pct.is-danger {
+  color: var(--err);
+}
+
+.dock-context .context-meter-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
 }
 
 .dock-tokens {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dock-context + .dock-tokens {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+
+.dock-tokens-head {
+  display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 6px;
-  padding: 0 2px;
-  font-size: 12px;
-  color: var(--muted);
+  gap: 8px;
   min-width: 0;
 }
 
 .dock-tokens-total {
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-.dock-tokens-total strong {
-  color: var(--fg);
+  font-size: 12px;
   font-weight: 600;
-}
-
-.dock-tokens-split {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-}
-
-.dock-ws-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 0 2px;
-  min-width: 0;
-}
-
-.dock-cwd {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--fg);
-}
-
-.dock-git-chip {
-  flex-shrink: 0;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  font-family: var(--cd-font-mono);
   line-height: 1.2;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--fill);
-  color: var(--muted);
-}
-
-.dock-git-chip.is-worktree {
-  background: color-mix(in srgb, var(--pri) 12%, transparent);
-  color: var(--pri);
-}
-
-.dock-ws-meta {
-  padding: 0 2px;
-  font-size: 12px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dock-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding-top: 2px;
-}
-
-.dock-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1;
-  padding: 3px 7px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.dock-action-btn:hover {
-  background: var(--hover);
   color: var(--fg);
-  border-color: var(--card-line);
 }
 
-.dock-action-btn .ui-icon {
-  width: 11px;
-  height: 11px;
+.dock-token-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.dock-token-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: var(--cd-font-sans);
+  font-size: 12px;
+  font-weight: 460;
+  line-height: 1.25;
+  color: var(--muted);
+}
+
+.dock-token-chip strong {
+  font-family: var(--cd-font-mono);
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--fg);
+}
+
+@container status-dock (max-width: 245px) {
+  .status-dock-header {
+    padding: 5px 5px 5px 6px;
+  }
+
+  .status-dock-toggle {
+    gap: 4px;
+    padding: 3px 3px;
+  }
+
+  .status-dock-mode {
+    display: none;
+  }
+
+  .status-dock-body {
+    padding: 2px 6px 8px;
+  }
+
+  .dock-context-cap {
+    display: none;
+  }
+
+  .dock-context-sep {
+    display: inline;
+  }
+
+  .dock-context-pct {
+    margin-left: 0;
+  }
+
+  .dock-token-breakdown {
+    gap: 4px 8px;
+  }
+}
+
+@container status-dock (max-width: 235px) {
+  .dock-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 6px;
+  }
+
+  .dock-metric {
+    justify-content: space-between;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--fill) 52%, transparent);
+  }
+
+  .dock-metric.is-warn {
+    padding: 2px 6px;
+  }
 }
 
 .subagent-drawer-head {
@@ -3656,6 +3733,10 @@ body.is-col-resizing {
 
 .context-meter-fill.is-high {
   background: var(--warn);
+}
+
+.context-meter-fill.is-danger {
+  background: var(--err);
 }
 
 .kv-list {
