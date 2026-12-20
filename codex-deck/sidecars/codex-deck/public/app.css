@@ -24,11 +24,11 @@
 
   --cd-font-sans: var(
     --font-family,
-    var(--font-sans, "Google Sans Flex", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif)
+    var(--font-sans, "Google Sans Flex", "Google Sans", "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", system-ui, -apple-system, sans-serif)
   );
   --cd-font-mono: var(
     --editor-font-family,
-    "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace
+    var(--font-mono, "Google Sans Code", "Cascadia Mono", "JetBrains Mono", Consolas, "SFMono-Regular", ui-monospace, monospace)
   );
 
   /* Antigravity type scale (+1 step for comfortable readability) */
@@ -127,8 +127,8 @@ body {
   line-height: 1.55;
   background: var(--background, var(--cd-fb-background));
   color: var(--foreground, var(--cd-fb-foreground));
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: auto;
+  text-rendering: auto;
 }
 
 .app-shell {
@@ -395,6 +395,11 @@ details[open] > summary .ui-icon-chevron {
   animation: ui-spin 0.7s linear infinite;
 }
 
+.topbar-restart-btn {
+  gap: 5px;
+  padding: 0 9px;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -610,7 +615,7 @@ details[open] > summary .ui-icon-chevron {
 
 .project-git-tag {
   font-family: var(--cd-font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--fill);
@@ -764,7 +769,7 @@ details[open] > summary .ui-icon-chevron {
 
 .thread-wt-chip {
   font-family: var(--cd-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--pri) 12%, transparent);
@@ -777,7 +782,7 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .thread-approval-pill {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -874,7 +879,7 @@ details[open] > summary .ui-icon-chevron {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   font-family: var(--cd-font-mono);
   color: var(--fg);
@@ -882,7 +887,7 @@ details[open] > summary .ui-icon-chevron {
 
 .status-dock-mode {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--cd-font-mono);
   line-height: 1;
   padding: 2px 4px;
@@ -902,7 +907,7 @@ details[open] > summary .ui-icon-chevron {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--cd-font-mono);
   line-height: 1;
   padding: 2px 5px;
@@ -983,7 +988,7 @@ details[open] > summary .ui-icon-chevron {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   min-width: 0;
@@ -995,7 +1000,7 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .dock-count {
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--cd-font-mono);
   line-height: 1;
   padding: 2px 5px;
@@ -1028,7 +1033,7 @@ details[open] > summary .ui-icon-chevron {
   padding: 4px 5px;
   text-align: left;
   color: var(--fg);
-  font-size: 11px;
+  font-size: 12px;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
@@ -1063,7 +1068,7 @@ details[open] > summary .ui-icon-chevron {
 
 .dock-subagent-status {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -1091,7 +1096,7 @@ details[open] > summary .ui-icon-chevron {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
   background: transparent;
   border: none;
@@ -1149,7 +1154,7 @@ details[open] > summary .ui-icon-chevron {
 
 .dock-context-pct {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 
@@ -1159,7 +1164,7 @@ details[open] > summary .ui-icon-chevron {
   justify-content: space-between;
   gap: 6px;
   padding: 0 2px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
   min-width: 0;
 }
@@ -1197,7 +1202,7 @@ details[open] > summary .ui-icon-chevron {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--fg);
 }
 
@@ -1207,7 +1212,7 @@ details[open] > summary .ui-icon-chevron {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--cd-font-mono);
   line-height: 1.2;
   padding: 1px 5px;
@@ -1223,7 +1228,7 @@ details[open] > summary .ui-icon-chevron {
 
 .dock-ws-meta {
   padding: 0 2px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1246,7 +1251,7 @@ details[open] > summary .ui-icon-chevron {
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1;
   padding: 3px 7px;
   cursor: pointer;
@@ -1686,11 +1691,11 @@ details[open] > summary .ui-icon-chevron {
   flex-shrink: 0;
   white-space: nowrap;
   padding: 0 5px;
-  height: 17px;
+  height: 18px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -2200,7 +2205,7 @@ details[open] > summary .ui-icon-chevron {
 
 .event-markdown h1 { font-size: 21px; }
 .event-markdown h2 { font-size: 18px; }
-.event-markdown h3 { font-size: 16.5px; }
+.event-markdown h3 { font-size: 16px; }
 .event-markdown h4 { font-size: 15px; }
 
 .event-markdown ul,
@@ -2317,7 +2322,7 @@ body.vscode-dark .md-file-chip {
 
 .md-file-badge {
   font-family: var(--cd-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: -0.03em;
   padding: 1px 3px;
@@ -2475,7 +2480,7 @@ body.vscode-dark .md-file-chip {
   padding: 12px 14px;
   overflow-x: auto;
   font-family: var(--cd-font-mono);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.58;
 }
 
@@ -3116,11 +3121,11 @@ body.vscode-dark .md-file-chip {
 @keyframes popover-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -3861,7 +3866,7 @@ body.is-col-resizing {
   height: 18px;
   border-radius: 4px;
   font-family: var(--cd-font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -4163,7 +4168,7 @@ body.is-col-resizing {
 
 .folder-icon {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   flex-shrink: 0;
 }
 

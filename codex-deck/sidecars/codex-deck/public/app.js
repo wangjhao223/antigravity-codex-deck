@@ -33,9 +33,14 @@ let sseClient = null;
 let toastTimer = null;
 let chatRenderRaf = null;
 let autoScrollEnabled = true;
-let isQuickRefreshing = false;
+let isRestarting = false;
+let restartConfirmOpen = false;
+let appAbortController = new AbortController();
+let layoutObserver = null;
+let workspaceUnsub = null;
 
 const QUICK_REFRESH_STORAGE_KEY = 'codex_deck_quick_refresh_restore';
+const RESTORE_GLOBAL_KEY = '__CODEX_DECK_RESTORE_SNAPSHOT__';
 
 let hostWorkspacePaths = [];
 let builtinSlashCommands = [];
@@ -1571,15 +1576,21 @@ function setupLayoutObserver() {
   };
 
   applyWidth(rootEl.clientWidth || window.innerWidth);
+  if (layoutObserver) {
+    layoutObserver.disconnect();
+    layoutObserver = null;
+  }
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver((entries) => {
+    layoutObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         applyWidth(entry.contentRect.width);
       }
     });
-    ro.observe(rootEl);
+    layoutObserver.observe(rootEl);
   } else {
-    window.addEventListener('resize', () => applyWidth(window.innerWidth));
+    window.addEventListener('resize', () => applyWidth(window.innerWidth), {
+      signal: appAbortController.signal,
+    });
   }
 }
 
@@ -1747,30 +1758,56 @@ function getQuickFillExamplePath(state) {
 // Data Loading & Actions
 // =========================================================================
 
-function canHardReload() {
-  const protocol = global.location?.protocol || '';
-  return (protocol === 'http:' || protocol === 'https:') && !global.sidecar?.isMcpApp;
-}
-
-function saveQuickRefreshSnapshot(state) {
+function saveRestartSnapshot(state, toastMessage = 'Codex Deck 已重启并加载最新版本') {
+  const snapshot = {
+    activeProjectId: state.activeProjectId || null,
+    activeThreadId: state.activeThreadId || null,
+    rightPanelOpen: Boolean(state.rightPanelOpen),
+    rightPanelUserToggled: Boolean(state.rightPanelUserToggled),
+    rightPanelTab: state.rightPanelTab === 'diff' ? 'diff' : 'side',
+    sidebarCollapsed: Boolean(state.sidebarCollapsed),
+    toastMessage,
+    ts: Date.now(),
+  };
   try {
-    if (!global.sessionStorage) return;
-    const snapshot = {
-      activeProjectId: state.activeProjectId || null,
-      activeThreadId: state.activeThreadId || null,
-      rightPanelOpen: Boolean(state.rightPanelOpen),
-      rightPanelUserToggled: Boolean(state.rightPanelUserToggled),
-      rightPanelTab: state.rightPanelTab === 'diff' ? 'diff' : 'side',
-      sidebarCollapsed: Boolean(state.sidebarCollapsed),
-      ts: Date.now(),
-    };
-    global.sessionStorage.setItem(QUICK_REFRESH_STORAGE_KEY, JSON.stringify(snapshot));
+    global[RESTORE_GLOBAL_KEY] = snapshot;
   } catch {
-    // Ignore storage quota/sandbox errors.
+    // ignore
+  }
+  try {
+    if (global.sessionStorage) {
+      global.sessionStorage.setItem(QUICK_REFRESH_STORAGE_KEY, JSON.stringify(snapshot));
+    }
+  } catch {
+    // Ignore storage quota/sandbox errors (e.g., opaque-origin MCP iframe).
   }
 }
 
-function consumeQuickRefreshSnapshot() {
+function clearRestartSnapshot() {
+  try {
+    delete global[RESTORE_GLOBAL_KEY];
+  } catch {
+    global[RESTORE_GLOBAL_KEY] = null;
+  }
+  try {
+    global.sessionStorage?.removeItem(QUICK_REFRESH_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function consumeRestartSnapshot() {
+  try {
+    const inMemory = global[RESTORE_GLOBAL_KEY];
+    if (inMemory && typeof inMemory === 'object') {
+      clearRestartSnapshot();
+      if (typeof inMemory.ts !== 'number' || Date.now() - inMemory.ts <= 5 * 60 * 1000) {
+        return inMemory;
+      }
+    }
+  } catch {
+    // ignore
+  }
   try {
     if (!global.sessionStorage) return null;
     const raw = global.sessionStorage.getItem(QUICK_REFRESH_STORAGE_KEY);
@@ -1793,56 +1830,160 @@ function buildCacheBustedReloadUrl(href = global.location?.href) {
   return url.toString();
 }
 
-async function performSoftRefresh() {
-  if (isQuickRefreshing) return;
-  isQuickRefreshing = true;
-  lastSig.topbar = '';
-  renderTopbar(store.getState());
-  const startedAt = Date.now();
+function teardownApp() {
+  if (sseClient) {
+    try { sseClient.close(); } catch {}
+    sseClient = null;
+  }
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (subagentInspector?.pollTimer !== null && subagentInspector?.pollTimer !== undefined) {
+    clearInterval(subagentInspector.pollTimer);
+    subagentInspector.pollTimer = null;
+  }
+  if (mentionMenu?.searchTimer !== null && mentionMenu?.searchTimer !== undefined) {
+    clearTimeout(mentionMenu.searchTimer);
+    mentionMenu.searchTimer = null;
+  }
+  if (chatRenderRaf !== null) {
+    cancelAnimationFrame(chatRenderRaf);
+    chatRenderRaf = null;
+  }
+  if (layoutObserver) {
+    try { layoutObserver.disconnect(); } catch {}
+    layoutObserver = null;
+  }
+  if (typeof workspaceUnsub === 'function') {
+    try { workspaceUnsub(); } catch {}
+    workspaceUnsub = null;
+  }
   try {
-    const ok = await runBootstrap({ forceReloadCommands: true });
-    if (ok) {
-      const state = store.getState();
-      if (state.rightPanelOpen && state.rightPanelTab === 'side') {
-        await loadSideChat(state.activeThreadId);
-      }
-      if (sseClient && typeof sseClient.forceReconnect === 'function') {
-        sseClient.forceReconnect();
-      } else {
-        startSseStream();
-      }
-      showToast('已刷新最新状态', 'success');
-    }
-  } finally {
-    const elapsed = Date.now() - startedAt;
-    const remain = Math.max(0, 400 - elapsed);
-    if (remain > 0) {
-      await new Promise((resolve) => setTimeout(resolve, remain));
-    }
-    isQuickRefreshing = false;
-    lastSig.topbar = '';
-    renderTopbar(store.getState());
+    appAbortController.abort();
+  } catch {
+    // ignore
   }
 }
 
-async function handleQuickRefresh(ev) {
-  if (isQuickRefreshing) return;
-  const softOnly = Boolean(ev?.shiftKey);
-  if (!softOnly && canHardReload()) {
-    const state = store.getState();
-    isQuickRefreshing = true;
-    lastSig.topbar = '';
-    renderTopbar(state);
-    saveQuickRefreshSnapshot(state);
+async function waitForBackendHealth({ oldPid = null, restartMode = 'process-restart', startedBefore = Date.now(), timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
     try {
-      const nextUrl = buildCacheBustedReloadUrl(global.location.href);
-      global.location.replace(nextUrl);
-      return;
+      const health = await api.getHealth();
+      if (!health?.ok) continue;
+      if (restartMode !== 'process-restart' || !oldPid) {
+        return health;
+      }
+      if (typeof health.pid === 'number' && health.pid !== oldPid) {
+        return health;
+      }
+      if (typeof health.startedAt === 'number' && health.startedAt >= startedBefore - 100) {
+        return health;
+      }
     } catch {
-      isQuickRefreshing = false;
+      // Backend is restarting; keep polling.
     }
   }
-  await performSoftRefresh();
+  throw new Error('等待 Codex Deck 后台重启超时');
+}
+
+function hasActiveRunningThreads(state) {
+  return Array.isArray(state?.threads)
+    && state.threads.some((t) => t.status === 'running' || t.status === 'waiting_approval');
+}
+
+function requestPluginRestart() {
+  if (isRestarting) return;
+  const state = store.getState();
+  if (hasActiveRunningThreads(state)) {
+    restartConfirmOpen = true;
+    store.notify(true);
+    return;
+  }
+  void executePluginRestart();
+}
+
+async function executePluginRestart() {
+  if (isRestarting) return;
+  restartConfirmOpen = false;
+  isRestarting = true;
+  const state = store.getState();
+  lastSig.topbar = '';
+  lastSig.modal = '';
+  renderTopbar(state);
+  renderModalLayer(state);
+
+  const isMcpApp = Boolean(global.sidecar?.isMcpApp);
+  const toastDoneMsg = 'Codex Deck 已重启并加载最新版本';
+  saveRestartSnapshot(state, toastDoneMsg);
+
+  if (isMcpApp) {
+    showToast('正在重启 Codex Deck 服务并重载界面...', 'info');
+    try {
+      await api.restartSystem();
+      const bundle = await api.getMcpUiBundle();
+      if (!bundle || typeof bundle.css !== 'string' || !Array.isArray(bundle.scripts)) {
+        throw new Error('获取最新界面资源失败');
+      }
+
+      teardownApp();
+
+      let styleEl = document.getElementById('cd-app-style');
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'cd-app-style';
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = bundle.css;
+
+      const appEl = document.getElementById('app');
+      if (appEl) {
+        appEl.innerHTML = '<div id="boot-splash" class="boot-splash">正在重新加载 Codex Deck...</div>';
+      }
+
+      const oldScripts = Array.from(document.querySelectorAll('script[data-module]'));
+      for (const node of oldScripts) {
+        node.remove();
+      }
+
+      for (const item of bundle.scripts) {
+        if (!item || typeof item.code !== 'string') continue;
+        const script = document.createElement('script');
+        if (item.file) {
+          script.setAttribute('data-module', String(item.file));
+        }
+        script.textContent = item.code;
+        document.body.appendChild(script);
+      }
+      return;
+    } catch (err) {
+      isRestarting = false;
+      clearRestartSnapshot();
+      lastSig.topbar = '';
+      renderTopbar(store.getState());
+      showToast(`重启失败：${err?.message || String(err)}`, 'error');
+      return;
+    }
+  }
+
+  // Sidecar HTTP mode
+  showToast('正在重启 Codex Deck 服务...', 'info');
+  try {
+    const startedBefore = Date.now();
+    const res = await api.restartSystem();
+    const oldPid = typeof res?.pid === 'number' ? res.pid : null;
+    const restartMode = res?.mode || 'process-restart';
+    await waitForBackendHealth({ oldPid, restartMode, startedBefore, timeoutMs: 15000 });
+    global.location.replace(buildCacheBustedReloadUrl(global.location.href));
+  } catch (err) {
+    isRestarting = false;
+    clearRestartSnapshot();
+    lastSig.topbar = '';
+    renderTopbar(store.getState());
+    showToast(`重启失败：${err?.message || String(err)}`, 'error');
+  }
 }
 
 async function runBootstrap({ forceReloadCommands = false } = {}) {
@@ -2652,7 +2793,7 @@ function renderTopbar(state) {
     sidebarOpen: state.sidebarOpen,
     rightPanelOpen: state.rightPanelOpen,
     rightPanelTab: state.rightPanelTab,
-    isQuickRefreshing,
+    isRestarting,
     sideChatRunning,
     sseStatus: state.sseStatus,
     thread: thread ? [thread.id, thread.title, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status] : null,
@@ -2712,7 +2853,7 @@ function renderTopbar(state) {
       ${thread
         ? `<button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'diff' ? 'btn-primary' : 'btn-ghost'}" data-action="open-diff-tab" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
         : ''}
-      <button type="button" class="btn btn-ghost btn-icon ${isQuickRefreshing ? 'is-spinning' : ''}" data-action="quick-refresh" ${isQuickRefreshing ? 'disabled' : ''} title="快捷刷新（重载界面并同步最新状态；Shift+点击仅同步状态）" aria-label="快捷刷新（重载界面并同步最新状态）">${ICONS.refresh}</button>
+      <button type="button" class="btn btn-xs btn-ghost topbar-restart-btn ${isRestarting ? 'is-spinning' : ''}" data-action="restart-plugin" ${isRestarting ? 'disabled' : ''} title="一键重启（重启后台服务并重新加载最新界面）" aria-label="一键重启（重启后台服务并重新加载最新界面）">${ICONS.refresh}<span>${isRestarting ? '重启中' : '重启'}</span></button>
       <button type="button" class="btn btn-ghost btn-icon ${state.rightPanelOpen ? 'is-active-toggle' : ''}" data-action="toggle-right-panel" title="${state.rightPanelOpen ? '收起右侧栏' : '展开右侧栏（侧边聊天 / 改动）'}">${ICONS.panelRight}</button>
     </div>
   `;
@@ -4358,7 +4499,9 @@ function renderModalLayer(state) {
     ? `add-proj:${state.codex?.codexHome || ''}:${folderBrowser.version}:${hostWorkspacePaths.join('|')}`
     : state.deleteThreadTarget
       ? `del-thread:${state.deleteThreadTarget.id}`
-      : revertTurnTarget
+      : restartConfirmOpen
+        ? 'restart-confirm'
+        : revertTurnTarget
         ? `revert-turn:${revertTurnTarget.threadId}:${revertTurnTarget.turnId}:${revertTurnTarget.mode}`
         : state.patchModal
           ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
@@ -4491,6 +4634,23 @@ function renderModalLayer(state) {
         <div class="modal-footer">
           <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
           <button type="button" class="btn btn-danger btn-xs" data-action="confirm-delete-thread" data-thread-id="${escapeHtml(target.id)}">确认删除</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (restartConfirmOpen) {
+    els.modalLayer.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="确认重启 Codex Deck">
+        <div class="modal-header">
+          <h3>确认重启 Codex Deck</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
+        </div>
+        <p class="onboarding-sub">当前有正在运行或等待审批的对话，重启后台服务会中断进行中的任务。确定立即重启并重新加载最新界面吗？</p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
+          <button type="button" class="btn btn-danger btn-xs" data-action="confirm-restart-plugin">立即重启</button>
         </div>
       </div>
     `;
@@ -4670,8 +4830,17 @@ function renderToast(state) {
 // =========================================================================
 
 function bindGlobalEvents() {
+  const signal = appAbortController.signal;
+  const on = (el, type, handler, opts) => {
+    if (!el || typeof el.addEventListener !== 'function') return;
+    const listenerOpts = typeof opts === 'boolean'
+      ? { capture: opts, signal }
+      : { ...(opts || {}), signal };
+    el.addEventListener(type, handler, listenerOpts);
+  };
+
   // Capture <details> toggle events so open blocks remain open across streaming updates
-  els.chatContent.addEventListener('toggle', (ev) => {
+  on(els.chatContent, 'toggle', (ev) => {
     const detailsEl = ev.target;
     if (!(detailsEl instanceof HTMLDetailsElement)) return;
     const key = detailsEl.getAttribute('data-block-key');
@@ -4684,17 +4853,17 @@ function bindGlobalEvents() {
     }
   }, true);
 
-  els.chatScroll.addEventListener('scroll', () => {
+  on(els.chatScroll, 'scroll', () => {
     autoScrollEnabled = isNearBottom(els.chatScroll);
     els.scrollBottomBtn.classList.toggle('hidden', autoScrollEnabled);
   });
 
-  els.scrollBottomBtn.addEventListener('click', () => {
+  on(els.scrollBottomBtn, 'click', () => {
     autoScrollEnabled = true;
     scrollToBottom(true);
   });
 
-  els.sidebarBackdrop.addEventListener('click', () => {
+  on(els.sidebarBackdrop, 'click', () => {
     store.getState().sidebarOpen = false;
     store.notify(true);
   });
@@ -4727,7 +4896,7 @@ function bindGlobalEvents() {
       }
     };
 
-    els.leftResizer.addEventListener('pointerdown', (ev) => {
+    on(els.leftResizer, 'pointerdown', (ev) => {
       const state = store.getState();
       if (ev.button !== 0 || state.layoutMode === 'narrow' || state.sidebarCollapsed) return;
       ev.preventDefault();
@@ -4743,7 +4912,7 @@ function bindGlobalEvents() {
       }
     });
 
-    els.leftResizer.addEventListener('pointermove', (ev) => {
+    on(els.leftResizer, 'pointermove', (ev) => {
       if (!dragging) return;
       const state = store.getState();
       if (state.layoutMode === 'narrow' || state.sidebarCollapsed) {
@@ -4756,10 +4925,10 @@ function bindGlobalEvents() {
       els.sidebar.style.width = `${nextWidth}px`;
     });
 
-    els.leftResizer.addEventListener('pointerup', finishDrag);
-    els.leftResizer.addEventListener('pointercancel', finishDrag);
+    on(els.leftResizer, 'pointerup', finishDrag);
+    on(els.leftResizer, 'pointercancel', finishDrag);
 
-    els.leftResizer.addEventListener('dblclick', () => {
+    on(els.leftResizer, 'dblclick', () => {
       leftSidebarCustomWidth = null;
       els.sidebar.style.width = '';
       try {
@@ -4799,7 +4968,7 @@ function bindGlobalEvents() {
       }
     };
 
-    els.rightResizer.addEventListener('pointerdown', (ev) => {
+    on(els.rightResizer, 'pointerdown', (ev) => {
       if (ev.button !== 0 || store.getState().layoutMode === 'narrow') return;
       ev.preventDefault();
       dragging = true;
@@ -4814,7 +4983,7 @@ function bindGlobalEvents() {
       }
     });
 
-    els.rightResizer.addEventListener('pointermove', (ev) => {
+    on(els.rightResizer, 'pointermove', (ev) => {
       if (!dragging) return;
       const rect = rootEl.getBoundingClientRect();
       const nextWidth = clampRightPanelWidth(rect.right - ev.clientX);
@@ -4823,10 +4992,10 @@ function bindGlobalEvents() {
       applyLeftSidebarWidth(store.getState());
     });
 
-    els.rightResizer.addEventListener('pointerup', finishDrag);
-    els.rightResizer.addEventListener('pointercancel', finishDrag);
+    on(els.rightResizer, 'pointerup', finishDrag);
+    on(els.rightResizer, 'pointercancel', finishDrag);
 
-    els.rightResizer.addEventListener('dblclick', () => {
+    on(els.rightResizer, 'dblclick', () => {
       rightPanelCustomWidth = null;
       els.diffDrawer.style.width = '';
       applyLeftSidebarWidth(store.getState());
@@ -4839,7 +5008,7 @@ function bindGlobalEvents() {
     });
   }
 
-  els.composerInput.addEventListener('input', () => {
+  on(els.composerInput, 'input', () => {
     autoResizeTextarea();
     updateSlashMenuFromInput();
     if (!slashMenu.open) {
@@ -4848,7 +5017,7 @@ function bindGlobalEvents() {
       closeMentionMenu();
     }
   });
-  els.composerInput.addEventListener('paste', (ev) => {
+  on(els.composerInput, 'paste', (ev) => {
     const items = ev.clipboardData?.items;
     if (!items) return;
     const files = [];
@@ -4863,41 +5032,41 @@ function bindGlobalEvents() {
       void handleBrowserFilesUpload(files);
     }
   });
-  els.composerFileInput?.addEventListener('change', (ev) => {
+  on(els.composerFileInput, 'change', (ev) => {
     const input = ev.target;
     if (input instanceof HTMLInputElement && input.files?.length) {
       void handleBrowserFilesUpload(input.files);
       input.value = '';
     }
   });
-  els.composerCard?.addEventListener('dragover', (ev) => {
+  on(els.composerCard, 'dragover', (ev) => {
     ev.preventDefault();
     els.composerCard.classList.add('is-dragover');
   });
-  els.composerCard?.addEventListener('dragleave', () => {
+  on(els.composerCard, 'dragleave', () => {
     els.composerCard.classList.remove('is-dragover');
   });
-  els.composerCard?.addEventListener('drop', (ev) => {
+  on(els.composerCard, 'drop', (ev) => {
     ev.preventDefault();
     els.composerCard.classList.remove('is-dragover');
     if (ev.dataTransfer?.files?.length) {
       void handleBrowserFilesUpload(ev.dataTransfer.files);
     }
   });
-  els.diffDrawer.addEventListener('input', (ev) => {
+  on(els.diffDrawer, 'input', (ev) => {
     const t = ev.target;
     if (t instanceof HTMLTextAreaElement && t.id === 'side-chat-input') {
       sideChatDraftText = t.value;
     }
   });
-  els.diffDrawer.addEventListener('keydown', (ev) => {
+  on(els.diffDrawer, 'keydown', (ev) => {
     const t = ev.target;
     if (t instanceof HTMLTextAreaElement && t.id === 'side-chat-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       void handleSendSideChat();
     }
   });
-  els.composerInput.addEventListener('keydown', (ev) => {
+  on(els.composerInput, 'keydown', (ev) => {
     if (mentionMenu.open && mentionMenu.items.length > 0 && !ev.isComposing) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -4957,7 +5126,7 @@ function bindGlobalEvents() {
     }
   });
 
-  els.composerControls.addEventListener('change', (ev) => {
+  on(els.composerControls, 'change', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLElement)) return;
     const control = target.getAttribute('data-control');
@@ -4977,7 +5146,7 @@ function bindGlobalEvents() {
   });
 
   // Delegated clicks across the entire app shell
-  rootEl.addEventListener('click', async (ev) => {
+  on(rootEl, 'click', async (ev) => {
     const rawTarget = ev.target;
     const target = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement;
     if (!target) return;
@@ -5254,6 +5423,7 @@ function bindGlobalEvents() {
       case 'close-modal':
         state.addProjectModalOpen = false;
         state.deleteThreadTarget = null;
+        restartConfirmOpen = false;
         revertTurnTarget = null;
         state.patchModal = null;
         archiveModalOpen = false;
@@ -5263,8 +5433,11 @@ function bindGlobalEvents() {
       case 'refresh-bootstrap':
         runBootstrap();
         break;
-      case 'quick-refresh':
-        void handleQuickRefresh(ev);
+      case 'restart-plugin':
+        requestPluginRestart();
+        break;
+      case 'confirm-restart-plugin':
+        void executePluginRestart();
         break;
       case 'new-thread':
         enterNewThreadDraft();
@@ -5631,7 +5804,7 @@ function bindGlobalEvents() {
   });
 
   // Track interactive question & elicitation form inputs without losing focus
-  els.approvalDock.addEventListener('input', (ev) => {
+  on(els.approvalDock, 'input', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement)) return;
     const approvalId = target.getAttribute('data-approval-id');
@@ -5656,7 +5829,7 @@ function bindGlobalEvents() {
     }
   });
 
-  els.approvalDock.addEventListener('change', (ev) => {
+  on(els.approvalDock, 'change', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
     if (target.getAttribute('data-elicitation-input') !== '1') return;
@@ -5667,7 +5840,7 @@ function bindGlobalEvents() {
     draft.form[fieldKey] = target.checked;
   });
 
-  els.approvalDock.addEventListener('keydown', (ev) => {
+  on(els.approvalDock, 'keydown', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement) || ev.key !== 'Enter' || ev.isComposing) return;
     const approvalId = target.getAttribute('data-approval-id');
@@ -5682,7 +5855,7 @@ function bindGlobalEvents() {
   });
 
   // Double-click thread item in sidebar to inline rename
-  els.sidebar.addEventListener('dblclick', (ev) => {
+  on(els.sidebar, 'dblclick', (ev) => {
     const rawTarget = ev.target;
     const target = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement;
     if (!target) return;
@@ -5696,7 +5869,7 @@ function bindGlobalEvents() {
   });
 
   // Inline rename input save/cancel
-  els.sidebar.addEventListener('keydown', (ev) => {
+  on(els.sidebar, 'keydown', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement) || !target.classList.contains('thread-rename-input')) return;
     const tid = target.getAttribute('data-rename-thread-id');
@@ -5710,7 +5883,7 @@ function bindGlobalEvents() {
     }
   });
 
-  els.sidebar.addEventListener('focusout', (ev) => {
+  on(els.sidebar, 'focusout', (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement) || !target.classList.contains('thread-rename-input')) return;
     const tid = target.getAttribute('data-rename-thread-id');
@@ -5722,7 +5895,7 @@ function bindGlobalEvents() {
   });
 
   // Onboarding and Modal form submit
-  rootEl.addEventListener('submit', (ev) => {
+  on(rootEl, 'submit', (ev) => {
     const form = ev.target;
     if (!(form instanceof HTMLFormElement)) return;
 
@@ -5746,7 +5919,7 @@ function bindGlobalEvents() {
   });
 
   // Global keyboard shortcuts (F2 rename, Escape close overlays)
-  window.addEventListener('keydown', (ev) => {
+  on(window, 'keydown', (ev) => {
     const state = store.getState();
 
     if (ev.key === 'Escape') {
@@ -5755,9 +5928,10 @@ function bindGlobalEvents() {
       } else if (state.openDropdown) {
         state.openDropdown = null;
         store.notify(true);
-      } else if (state.addProjectModalOpen || state.deleteThreadTarget || state.patchModal || infoModal) {
+      } else if (state.addProjectModalOpen || state.deleteThreadTarget || restartConfirmOpen || state.patchModal || infoModal) {
         state.addProjectModalOpen = false;
         state.deleteThreadTarget = null;
+        restartConfirmOpen = false;
         state.patchModal = null;
         infoModal = null;
         store.notify(true);
@@ -5786,11 +5960,12 @@ function bindGlobalEvents() {
   });
 
   // Close modal when clicking backdrop
-  els.modalLayer.addEventListener('click', (ev) => {
+  on(els.modalLayer, 'click', (ev) => {
     if (ev.target === els.modalLayer) {
       const state = store.getState();
       state.addProjectModalOpen = false;
       state.deleteThreadTarget = null;
+      restartConfirmOpen = false;
       revertTurnTarget = null;
       state.patchModal = null;
       archiveModalOpen = false;
@@ -5833,7 +6008,7 @@ function startSseStream() {
 }
 
 async function init() {
-  const refreshSnapshot = consumeQuickRefreshSnapshot();
+  const refreshSnapshot = consumeRestartSnapshot();
   if (refreshSnapshot) {
     const state = store.getState();
     if (refreshSnapshot.activeProjectId) {
@@ -5866,7 +6041,10 @@ async function init() {
     global.sidecar.getWorkspaceUris().then(updateHostWorkspaceUris).catch(() => {});
   }
   if (global.sidecar && typeof global.sidecar.onWorkspaceChange === 'function') {
-    global.sidecar.onWorkspaceChange(updateHostWorkspaceUris);
+    const unsub = global.sidecar.onWorkspaceChange(updateHostWorkspaceUris);
+    if (typeof unsub === 'function') {
+      workspaceUnsub = unsub;
+    }
   }
 
   const bootstrapOk = await runBootstrap();
@@ -5875,7 +6053,7 @@ async function init() {
     if (state.rightPanelOpen && state.rightPanelTab === 'side') {
       void loadSideChat(state.activeThreadId);
     }
-    showToast('界面已刷新', 'success');
+    showToast(refreshSnapshot.toastMessage || 'Codex Deck 已重启并加载最新版本', 'success');
   }
 
   // Resync if webview resumes from hidden/suspended state
@@ -5886,8 +6064,12 @@ async function init() {
         sseClient?.forceReconnect();
       }
     }
-  });
+  }, { signal: appAbortController.signal });
 }
+
+global.CodexDeck = Object.assign(global.CodexDeck || {}, {
+  __teardown: teardownApp,
+});
 
 init().catch((err) => {
   const splash = document.getElementById('boot-splash') || rootEl;

@@ -110,6 +110,20 @@
   }
 
   const api = {
+    getHealth() {
+      return request('/api/health');
+    },
+
+    restartSystem() {
+      return request('/api/system/restart', {
+        method: 'POST',
+      });
+    },
+
+    getMcpUiBundle() {
+      return request('/api/mcp-ui/bundle');
+    },
+
     bootstrap() {
       return request('/api/bootstrap');
     },

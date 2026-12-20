@@ -383,5 +383,29 @@ export function createCodexProvider({
         execAdapter ? execAdapter.shutdown() : Promise.resolve(),
       ]);
     },
+
+    async restart() {
+      const prevApp = appAdapter;
+      const prevExec = execAdapter;
+      if (!customAppAdapter) {
+        appAdapter = null;
+      }
+      if (!customExecAdapter) {
+        execAdapter = null;
+      }
+      await Promise.allSettled([
+        prevApp ? prevApp.shutdown() : Promise.resolve(),
+        prevExec ? prevExec.shutdown() : Promise.resolve(),
+      ]);
+      degradedToExec = false;
+      appServerInitialized = false;
+      verifiedByRpc = false;
+      selectPromise = null;
+      shuttingDown = false;
+      if (binPath === undefined) {
+        resolvedBin = null;
+      }
+      return this.getStatus();
+    },
   };
 }

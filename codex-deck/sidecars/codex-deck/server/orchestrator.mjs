@@ -975,6 +975,77 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return { ok: true };
   }
 
+  async function restartProvider() {
+    const now = Date.now();
+    const snapshot = Array.from(activeTurns.values());
+
+    await Promise.all(
+      snapshot.map(async (active) => {
+        active.abortRequested = true;
+        active.settled = true;
+        activeTurns.delete(active.threadId);
+
+        const thread = store.getThread(active.threadId);
+        try {
+          await provider.abortTurn?.({
+            thread,
+            providerTurnId: active.providerTurnId,
+          });
+        } catch {
+          // Ignore provider errors during restart.
+        }
+
+        store.updateTurn(
+          active.threadId,
+          active.turnId,
+          (t) => {
+            if (t.status === 'running' || t.status === 'waiting_approval') {
+              t.status = 'aborted';
+              t.finishedAt = now;
+            }
+          },
+          { defer: false }
+        );
+
+        if (thread) {
+          thread.status = 'idle';
+          thread.updatedAt = now;
+          store.saveThread(thread);
+        }
+      })
+    );
+
+    for (const session of sideChats.values()) {
+      if (session.active) {
+        session.active.abortRequested = true;
+        session.active = null;
+        session.status = 'idle';
+      }
+      session.sideProviderThreadId = null;
+      session.forkedFromProviderThreadId = null;
+    }
+
+    pendingApprovals.clear();
+    store.flushAll();
+
+    if (typeof provider.restart === 'function') {
+      await provider.restart();
+    } else {
+      await provider.shutdown?.();
+    }
+
+    const data = await bootstrap();
+    bus.broadcast('provider_restarted', {
+      codex: data.codex,
+      ts: Date.now(),
+    });
+    return {
+      ok: true,
+      codex: data.codex,
+      models: data.models,
+    };
+  }
+
   async function shutdown() {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
@@ -1486,6 +1557,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     getThreadDiff,
     mergeWorktree,
     cleanupWorktree,
+    restartProvider,
     shutdown,
   };
 }

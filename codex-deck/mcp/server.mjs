@@ -9,6 +9,7 @@ import { startSidecar } from '../sidecars/codex-deck/main.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
 const PUBLIC_DIR = join(PLUGIN_ROOT, 'sidecars', 'codex-deck', 'public');
+const UI_SCRIPT_FILES = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'];
 
 export const APP_RESOURCE_URI = 'ui://codex-deck/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -51,6 +52,7 @@ function readSidecarRuntime(candidates) {
           token: parsed.token,
           origin: parsed.origin || `http://127.0.0.1:${parsed.port}`,
           pid: parsed.pid || null,
+          startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : null,
           source: file,
         };
       }
@@ -85,6 +87,20 @@ function buildMcpAppBridgeScript() {
       root.style.colorScheme = ctx.theme;
       root.dataset.theme = ctx.theme;
     }
+    var hostFontsCss = ctx.styles && ctx.styles.css && typeof ctx.styles.css.fonts === 'string'
+      ? ctx.styles.css.fonts.trim()
+      : '';
+    if (hostFontsCss) {
+      var fontStyle = document.getElementById('cd-host-fonts');
+      if (!fontStyle) {
+        fontStyle = document.createElement('style');
+        fontStyle.id = 'cd-host-fonts';
+        document.head.appendChild(fontStyle);
+      }
+      if (fontStyle.textContent !== hostFontsCss) {
+        fontStyle.textContent = hostFontsCss;
+      }
+    }
     var vars = ctx.styles && ctx.styles.variables;
     if (!vars || typeof vars !== 'object') return;
     for (var key in vars) {
@@ -105,6 +121,7 @@ function buildMcpAppBridgeScript() {
       ['--warning', '--color-text-warning'],
       ['--success', '--color-text-success'],
       ['--font-family', '--font-sans'],
+      ['--editor-font-family', '--font-mono'],
     ];
     for (var i = 0; i < map.length; i++) {
       var targetVar = map[i][0];
@@ -262,7 +279,7 @@ function buildMcpAppBridgeScript() {
  */
 export function buildSelfContainedAppHtml({ publicDir = PUBLIC_DIR } = {}) {
   const css = escapeInlineStyle(readFileSync(join(publicDir, 'app.css'), 'utf8'));
-  const scripts = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'].map((file) => ({
+  const scripts = UI_SCRIPT_FILES.map((file) => ({
     file,
     code: escapeInlineScript(readFileSync(join(publicDir, file), 'utf8')),
   }));
@@ -275,7 +292,7 @@ export function buildSelfContainedAppHtml({ publicDir = PUBLIC_DIR } = {}) {
     '  <meta charset="UTF-8">',
     '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
     '  <title>Codex Deck</title>',
-    `  <style>\n${css}\n  </style>`,
+    `  <style id="cd-app-style">\n${css}\n  </style>`,
     '</head>',
     '<body>',
     '  <div id="app" class="app-shell" data-layout="wide">',
@@ -321,6 +338,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
     if (!embeddedBootPromise) {
       const token = randomUUID();
       embeddedBootPromise = startSidecar({
+        allowProcessRestart: false,
         env: {
           ...env,
           ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
@@ -336,6 +354,177 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
         });
     }
     return embeddedBootPromise;
+  }
+
+  async function closeEmbeddedSidecar() {
+    if (!embeddedSidecar) return;
+    const rt = embeddedSidecar;
+    embeddedSidecar = null;
+    try { await rt.close(); } catch {}
+    try { await rt.orchestrator.shutdown(); } catch {}
+  }
+
+  async function readMcpUiBundle() {
+    const css = readFileSync(join(publicDir, 'app.css'), 'utf8');
+    const scripts = UI_SCRIPT_FILES.map((file) => ({
+      file,
+      code: readFileSync(join(publicDir, file), 'utf8'),
+    }));
+    return {
+      ok: true,
+      css,
+      scripts,
+      loadedAt: Date.now(),
+    };
+  }
+
+  async function handleSystemRestart() {
+    if (embeddedSidecar) {
+      await closeEmbeddedSidecar();
+      const nextConn = await ensureBackendConnection();
+      return {
+        content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-restarted)' }],
+        structuredContent: {
+          status: 200,
+          statusText: 'OK',
+          bodyText: JSON.stringify({
+            ok: true,
+            mode: 'embedded-restarted',
+            pid: process.pid,
+            origin: nextConn.origin,
+          }),
+        },
+      };
+    }
+
+    const conn = readSidecarRuntime(runtimeCandidates);
+    if (!conn) {
+      const nextConn = await ensureBackendConnection();
+      return {
+        content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-started)' }],
+        structuredContent: {
+          status: 200,
+          statusText: 'OK',
+          bodyText: JSON.stringify({
+            ok: true,
+            mode: 'embedded-started',
+            pid: process.pid,
+            origin: nextConn.origin,
+          }),
+        },
+      };
+    }
+
+    const oldPid = conn.pid;
+    const restartReqAt = Date.now();
+    let restartPayload = null;
+    try {
+      const res = await fetch(`${conn.origin}/api/system/restart`, {
+        method: 'POST',
+        headers: { 'x-sidecar-token': conn.token },
+        signal: AbortSignal.timeout(4000),
+      });
+      const text = await res.text();
+      if (text) {
+        try { restartPayload = JSON.parse(text); } catch {}
+      }
+    } catch {
+      // Transient disconnect is expected when the sidecar exits quickly.
+    }
+
+    if (restartPayload?.mode === 'provider-restart') {
+      return {
+        content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (provider-restart)' }],
+        structuredContent: {
+          status: 200,
+          statusText: 'OK',
+          bodyText: JSON.stringify({
+            ok: true,
+            mode: 'provider-restart',
+            oldPid,
+            newPid: restartPayload.pid ?? oldPid ?? null,
+            origin: conn.origin,
+          }),
+        },
+      };
+    }
+
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+      const candidate = readSidecarRuntime(runtimeCandidates);
+      if (!candidate) continue;
+      try {
+        const healthRes = await fetch(`${candidate.origin}/api/health`, {
+          method: 'GET',
+          headers: { 'x-sidecar-token': candidate.token },
+          signal: AbortSignal.timeout(1500),
+        });
+        if (!healthRes.ok) continue;
+        const health = await healthRes.json().catch(() => null);
+        if (!health?.ok) continue;
+        const candidatePid = typeof health.pid === 'number' ? health.pid : candidate.pid;
+        const isFreshPid = Boolean(oldPid && candidatePid && candidatePid !== oldPid);
+        const isFreshStart = typeof health.startedAt === 'number' && health.startedAt >= restartReqAt - 100;
+        if (isFreshPid || isFreshStart || !oldPid) {
+          return {
+            content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (sidecar-restarted)' }],
+            structuredContent: {
+              status: 200,
+              statusText: 'OK',
+              bodyText: JSON.stringify({
+                ok: true,
+                mode: 'sidecar-restarted',
+                oldPid,
+                newPid: candidatePid ?? null,
+                origin: candidate.origin,
+              }),
+            },
+          };
+        }
+      } catch {
+        // Still restarting; continue polling.
+      }
+    }
+
+    // Fallback: supervisor did not bring external sidecar back within timeout.
+    try {
+      const token = randomUUID();
+      const rt = await startSidecar({
+        allowProcessRestart: false,
+        env: {
+          ...env,
+          ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+          ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
+        },
+      });
+      embeddedSidecar = { ...rt, token };
+      return {
+        content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-fallback)' }],
+        structuredContent: {
+          status: 200,
+          statusText: 'OK',
+          bodyText: JSON.stringify({
+            ok: true,
+            mode: 'embedded-fallback',
+            oldPid,
+            pid: process.pid,
+            origin: rt.origin,
+          }),
+        },
+      };
+    } catch (err) {
+      const message = err?.message || '重启 Codex Deck 后台服务失败';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: {
+          status: 503,
+          statusText: 'Service Unavailable',
+          bodyText: JSON.stringify({ ok: false, error: message }),
+        },
+      };
+    }
   }
 
   async function proxySidecarApi({ method = 'GET', path = '', body } = {}) {
@@ -363,6 +552,36 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
           bodyText: JSON.stringify({ error: `Unsupported method: ${upperMethod}` }),
         },
       };
+    }
+
+    const pathname = path.split('?')[0];
+    if (upperMethod === 'GET' && pathname === '/api/mcp-ui/bundle') {
+      try {
+        const bundle = await readMcpUiBundle();
+        return {
+          content: [{ type: 'text', text: 'GET /api/mcp-ui/bundle -> 200' }],
+          structuredContent: {
+            status: 200,
+            statusText: 'OK',
+            bodyText: JSON.stringify(bundle),
+          },
+        };
+      } catch (err) {
+        const message = err?.message || '读取最新 UI 资源失败';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: message }],
+          structuredContent: {
+            status: 500,
+            statusText: 'Internal Server Error',
+            bodyText: JSON.stringify({ ok: false, error: message }),
+          },
+        };
+      }
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/system/restart') {
+      return handleSystemRestart();
     }
 
     const doFetch = async (conn) => {
@@ -397,6 +616,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
         if (!embeddedSidecar) {
           const token = randomUUID();
           const rt = await startSidecar({
+            allowProcessRestart: false,
             env: {
               ...env,
               ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
@@ -556,12 +776,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
   }
 
   async function shutdown() {
-    if (embeddedSidecar) {
-      const rt = embeddedSidecar;
-      embeddedSidecar = null;
-      try { await rt.close(); } catch {}
-      try { await rt.orchestrator.shutdown(); } catch {}
-    }
+    await closeEmbeddedSidecar();
   }
 
   return {

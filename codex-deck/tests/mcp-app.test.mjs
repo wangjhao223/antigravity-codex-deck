@@ -35,6 +35,9 @@ test('MCP App server advertises global left-sidebar entrypoint, app-only visibil
   assert.equal(resRead.contents[0].mimeType, APP_MIME_TYPE);
   assert.ok(html.includes('ui/initialize'));
   assert.ok(html.includes('codex_deck_api'));
+  assert.ok(html.includes('<style id="cd-app-style">'), 'app stylesheet must have id="cd-app-style" for hot-reload');
+  assert.ok(html.includes("['--editor-font-family', '--font-mono']"), 'must map host --font-mono to --editor-font-family');
+  assert.ok(html.includes('cd-host-fonts'), 'must inject host @font-face CSS from hostContext.styles.css.fonts');
   assert.ok(!/<script[^>]+src=/i.test(html), 'MCP App HTML must be self-contained with no external script src');
   assert.ok(!/<link[^>]+href=/i.test(html), 'MCP App HTML must be self-contained with no external stylesheet href');
 });
@@ -102,6 +105,82 @@ test('MCP App codex_deck_api proxies authenticated REST and event poll calls via
     assert.equal(p2.events.length, 1);
     assert.equal(p2.events[0].event, 'turn_event');
   } finally {
+    await srv.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(publicDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP App supports GET /api/mcp-ui/bundle live disk reload and POST /api/system/restart', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-restart-data-'));
+  const publicDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-restart-pub-'));
+  const scriptFiles = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'];
+  writeFileSync(join(publicDir, 'app.css'), 'body { font-size: 15px; }');
+  for (const file of scriptFiles) {
+    writeFileSync(join(publicDir, file), `/* ${file} v1 */`);
+  }
+
+  let restartCount = 0;
+  const bus = createEventBus({ keepaliveMs: 0 });
+  const mockOrchestrator = {
+    async bootstrap() {
+      return { codex: { available: true, mode: 'app-server' }, models: [], projects: [], threads: [], pendingApprovals: [] };
+    },
+    async restartProvider() {
+      restartCount += 1;
+      return { ok: true };
+    },
+  };
+  const token = 'mcp-restart-token';
+  const srv = await startHttpServer({
+    orchestrator: mockOrchestrator,
+    bus,
+    publicDir,
+    port: 0,
+    token,
+  });
+
+  const handler = createMcpAppHandler({ dataDir, publicDir });
+  try {
+    // 1. Live UI bundle returns fresh CSS & all 5 JS modules from disk
+    const b1Res = await handler.handleRequest({
+      method: 'tools/call',
+      params: { name: 'codex_deck_api', arguments: { method: 'GET', path: '/api/mcp-ui/bundle' } },
+    });
+    assert.equal(b1Res.structuredContent.status, 200);
+    const b1 = JSON.parse(b1Res.structuredContent.bodyText);
+    assert.equal(b1.ok, true);
+    assert.equal(b1.css, 'body { font-size: 15px; }');
+    assert.deepEqual(b1.scripts.map((s) => s.file), scriptFiles);
+    assert.equal(b1.scripts[4].code, '/* app.js v1 */');
+
+    // Update files on disk and confirm next bundle call picks up latest content immediately
+    writeFileSync(join(publicDir, 'app.css'), 'body { font-size: 16px; }');
+    writeFileSync(join(publicDir, 'app.js'), '/* app.js v2 */');
+    const b2Res = await handler.handleRequest({
+      method: 'tools/call',
+      params: { name: 'codex_deck_api', arguments: { method: 'GET', path: '/api/mcp-ui/bundle' } },
+    });
+    const b2 = JSON.parse(b2Res.structuredContent.bodyText);
+    assert.equal(b2.css, 'body { font-size: 16px; }');
+    assert.equal(b2.scripts[4].code, '/* app.js v2 */');
+
+    // 2. Restart against external sidecar (provider-restart mode)
+    writeFileSync(
+      join(dataDir, 'runtime.json'),
+      JSON.stringify({ port: srv.port, token, origin: srv.origin, pid: process.pid, startedAt: Date.now() })
+    );
+    const restartRes = await handler.handleRequest({
+      method: 'tools/call',
+      params: { name: 'codex_deck_api', arguments: { method: 'POST', path: '/api/system/restart' } },
+    });
+    assert.equal(restartRes.structuredContent.status, 200);
+    const restartBody = JSON.parse(restartRes.structuredContent.bodyText);
+    assert.equal(restartBody.ok, true);
+    assert.equal(restartBody.mode, 'provider-restart');
+    assert.equal(restartCount, 1);
+  } finally {
+    await handler.shutdown();
     await srv.close();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(publicDir, { recursive: true, force: true });

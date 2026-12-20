@@ -205,6 +205,39 @@ export function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
 const API_ROUTES = [
   {
     method: 'GET',
+    pattern: /^\/api\/health$/,
+    status: 200,
+    handler: ({ startedAt }) => ({
+      ok: true,
+      pid: process.pid,
+      startedAt,
+      ts: Date.now(),
+    }),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/system\/restart$/,
+    status: 200,
+    handler: async ({ orchestrator, bus, onRestart }) => {
+      const pid = process.pid;
+      try {
+        bus?.broadcast?.('system_restarting', { pid, ts: Date.now() });
+      } catch {
+        // Best-effort notification.
+      }
+      if (typeof onRestart === 'function') {
+        const timer = setTimeout(() => {
+          Promise.resolve(onRestart()).catch(() => {});
+        }, 80);
+        timer.unref?.();
+        return { ok: true, mode: 'process-restart', pid };
+      }
+      await orchestrator.restartProvider?.();
+      return { ok: true, mode: 'provider-restart', pid };
+    },
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/bootstrap$/,
     status: 200,
     handler: ({ orchestrator }) => orchestrator.bootstrap(),
@@ -546,10 +579,18 @@ function serveStaticAsset(req, res, rawPathname, decodedPath, publicDir) {
 
 /**
  * Create the local Sidecar HTTP + SSE server.
- * @param {{ orchestrator: any, bus: any, publicDir: string, token?: string, env?: NodeJS.ProcessEnv }} options
+ * @param {{ orchestrator: any, bus: any, publicDir: string, token?: string, env?: NodeJS.ProcessEnv, onRestart?: () => void | Promise<void>, startedAt?: number }} options
  * @returns {import('node:http').Server}
  */
-export function createHttpServer({ orchestrator, bus, publicDir, token = '', env = process.env } = {}) {
+export function createHttpServer({
+  orchestrator,
+  bus,
+  publicDir,
+  token = '',
+  env = process.env,
+  onRestart,
+  startedAt = Date.now(),
+} = {}) {
   const expectedToken = typeof token === 'string' ? token : '';
 
   return createServer(async (req, res) => {
@@ -606,6 +647,8 @@ export function createHttpServer({ orchestrator, bus, publicDir, token = '', env
           match: matchedResult,
           orchestrator,
           bus,
+          onRestart,
+          startedAt,
         });
         if (matchedRoute.sse) {
           return;
@@ -648,7 +691,7 @@ export function createHttpServer({ orchestrator, bus, publicDir, token = '', env
 
 /**
  * Start the Sidecar HTTP server strictly bound to 127.0.0.1.
- * @param {{ orchestrator: any, bus: any, publicDir: string, port?: number, token?: string, env?: NodeJS.ProcessEnv }} options
+ * @param {{ orchestrator: any, bus: any, publicDir: string, port?: number, token?: string, env?: NodeJS.ProcessEnv, onRestart?: () => void | Promise<void> }} options
  * @returns {Promise<{ server: import('node:http').Server, port: number, origin: string, close: () => Promise<void> }>}
  */
 export async function startHttpServer({
@@ -658,6 +701,7 @@ export async function startHttpServer({
   port,
   token,
   env = process.env,
+  onRestart,
 } = {}) {
   const resolvedPort = port ?? Number(env.ANTIGRAVITY_SIDECAR_WEB_PORT || env.CODEX_DECK_PORT || 0);
   if (!Number.isInteger(resolvedPort) || resolvedPort < 0 || resolvedPort > 65535) {
@@ -668,12 +712,15 @@ export async function startHttpServer({
       ? token
       : String(env.ANTIGRAVITY_SIDECAR_UI_TOKEN || env.CODEX_DECK_TOKEN || '');
 
+  const startedAt = Date.now();
   const server = createHttpServer({
     orchestrator,
     bus,
     publicDir,
     token: resolvedToken,
     env,
+    onRestart,
+    startedAt,
   });
 
   await new Promise((resolvePromise, reject) => {

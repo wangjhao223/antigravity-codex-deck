@@ -135,6 +135,9 @@ function createMockOrchestrator() {
     async cleanupWorktree(id) {
       return record('cleanupWorktree', [id], { ok: true, id });
     },
+    async restartProvider() {
+      return record('restartProvider', [], { ok: true });
+    },
   };
 }
 
@@ -599,5 +602,64 @@ describe('HTTP + SSE sidecar server', () => {
       headers: { 'x-sidecar-token': TOKEN },
     });
     assert.equal(unknownApi.status, 404);
+  });
+
+  it('serves authenticated GET /api/health and POST /api/system/restart (provider fallback & onRestart hook)', async () => {
+    const authHeaders = { 'x-sidecar-token': TOKEN };
+
+    const healthNoAuth = await fetch(`${started.origin}/api/health`);
+    assert.equal(healthNoAuth.status, 401);
+
+    const healthRes = await fetch(`${started.origin}/api/health`, { headers: authHeaders });
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+    assert.equal(health.pid, process.pid);
+    assert.equal(typeof health.startedAt, 'number');
+    assert.equal(typeof health.ts, 'number');
+
+    const restartNoAuth = await fetch(`${started.origin}/api/system/restart`, { method: 'POST' });
+    assert.equal(restartNoAuth.status, 401);
+
+    const providerRestartRes = await fetch(`${started.origin}/api/system/restart`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(providerRestartRes.status, 200);
+    const providerRestartBody = await providerRestartRes.json();
+    assert.equal(providerRestartBody.ok, true);
+    assert.equal(providerRestartBody.mode, 'provider-restart');
+    assert.equal(providerRestartBody.pid, process.pid);
+    assert.ok(orchestrator.calls.some((c) => c.name === 'restartProvider'));
+
+    let onRestartCalled = false;
+    let onRestartResolve;
+    const onRestartPromise = new Promise((r) => { onRestartResolve = r; });
+    const hookServer = await startHttpServer({
+      orchestrator,
+      bus,
+      publicDir,
+      port: 0,
+      token: TOKEN,
+      onRestart: () => {
+        onRestartCalled = true;
+        onRestartResolve();
+      },
+    });
+    try {
+      const hookRes = await fetch(`${hookServer.origin}/api/system/restart`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      assert.equal(hookRes.status, 200);
+      const hookBody = await hookRes.json();
+      assert.equal(hookBody.ok, true);
+      assert.equal(hookBody.mode, 'process-restart');
+      assert.equal(hookBody.pid, process.pid);
+      await onRestartPromise;
+      assert.equal(onRestartCalled, true);
+    } finally {
+      await hookServer.close();
+    }
   });
 });

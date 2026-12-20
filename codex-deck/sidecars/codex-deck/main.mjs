@@ -25,9 +25,9 @@ function isDirectExecution() {
 
 /**
  * Bootstrap and start the Codex Deck sidecar process.
- * @param {{ env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, allowProcessRestart?: boolean }} [options]
  */
-export async function startSidecar({ env = process.env } = {}) {
+export async function startSidecar({ env = process.env, allowProcessRestart = true } = {}) {
   const portRaw = env.ANTIGRAVITY_SIDECAR_WEB_PORT || env.CODEX_DECK_PORT || '0';
   const configuredPort = Number(portRaw);
   const token = env.ANTIGRAVITY_SIDECAR_UI_TOKEN || env.CODEX_DECK_TOKEN || '';
@@ -43,6 +43,9 @@ export async function startSidecar({ env = process.env } = {}) {
   const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
   const publicDir = join(__dirname, 'public');
 
+  let shuttingDown = false;
+  let shutdownRef = async () => {};
+
   const { server, port, origin, close } = await startHttpServer({
     orchestrator,
     bus,
@@ -50,6 +53,7 @@ export async function startSidecar({ env = process.env } = {}) {
     port: configuredPort,
     token,
     env,
+    onRestart: allowProcessRestart ? () => shutdownRef({ exitCode: 1 }) : undefined,
   });
 
   const runtimeInfoPath = join(dataDir, 'runtime.json');
@@ -83,13 +87,12 @@ export async function startSidecar({ env = process.env } = {}) {
   };
   writeRuntimeInfo();
 
-  let shuttingDown = false;
-  const shutdown = async () => {
+  const shutdown = async ({ exitCode = 0 } = {}) => {
     if (shuttingDown) return;
     shuttingDown = true;
 
     const forceExitTimer = setTimeout(() => {
-      process.exit(0);
+      process.exit(exitCode);
     }, 5000);
     forceExitTimer.unref();
 
@@ -105,8 +108,9 @@ export async function startSidecar({ env = process.env } = {}) {
       // Ignore orchestrator teardown errors during shutdown.
     }
     clearTimeout(forceExitTimer);
-    process.exit(0);
+    process.exit(exitCode);
   };
+  shutdownRef = shutdown;
 
   return {
     server,
