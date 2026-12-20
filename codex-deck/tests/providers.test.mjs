@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import {
   PERMISSION_MODES,
@@ -25,6 +25,12 @@ import {
   parseExecJsonLine,
 } from '../sidecars/codex-deck/providers/codex-exec.mjs';
 import { createCodexProvider } from '../sidecars/codex-deck/providers/index.mjs';
+import {
+  mergeModelCatalogWithBuiltin,
+  parseModelCatalogPathFromToml,
+  prepareRuntimeModelCatalogOverlay,
+  resolveBaseModelSlug,
+} from '../sidecars/codex-deck/providers/model-catalog-sync.mjs';
 
 function makeTempDir(prefix = 'codex-deck-prov-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -1722,6 +1728,327 @@ test('codex-app-server: readCliSettings degrades gracefully when unsupported RPC
     await provider.shutdown();
   } finally {
     await provider?.shutdown().catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('model-catalog-sync: parseModelCatalogPathFromToml parses top-level paths and ignores comments/sections', () => {
+  const codexHome = '/home/test/.codex';
+  const home = homedir();
+
+  assert.equal(
+    parseModelCatalogPathFromToml(
+      [
+        '# model_catalog_json = "/ignored/comment.json"',
+        'model = "dbcc/gpt-6.3-astra"',
+        'model_catalog_json = "~/.codex/models.json" # inline comment',
+        '[profiles.alt]',
+        'model_catalog_json = "/ignored/section.json"',
+      ].join('\n'),
+      codexHome,
+    ),
+    resolve(home, '.codex/models.json'),
+  );
+
+  assert.equal(
+    parseModelCatalogPathFromToml("model_catalog_json = 'custom/models.json'\n", codexHome),
+    resolve(codexHome, 'custom/models.json'),
+  );
+
+  assert.equal(
+    parseModelCatalogPathFromToml(
+      '[model_providers.dbcc]\nmodel_catalog_json = "/ignored.json"\n',
+      codexHome,
+    ),
+    null,
+  );
+
+  assert.equal(
+    parseModelCatalogPathFromToml('model = "gpt-6.3-astra"\n', codexHome),
+    null,
+  );
+});
+
+test('model-catalog-sync: resolveBaseModelSlug strips provider prefix cleanly', () => {
+  assert.equal(resolveBaseModelSlug('dbcc/gpt-6.3-astra'), 'gpt-6.3-astra');
+  assert.equal(resolveBaseModelSlug('ekti/gpt-6.2-sol'), 'gpt-6.2-sol');
+  assert.equal(resolveBaseModelSlug('org/proxy/gpt-6.3-astra'), 'gpt-6.3-astra');
+  assert.equal(resolveBaseModelSlug('gpt-6.3-astra'), 'gpt-6.3-astra');
+});
+
+test('model-catalog-sync: mergeModelCatalogWithBuiltin inherits persistent efforts and metadata without clobbering user fields', () => {
+  const userCatalog = {
+    schema_version: 2,
+    models: [
+      {
+        slug: 'dbcc/gpt-6.3-astra',
+        display_name: 'Custom Astra',
+        description: 'My custom proxy model',
+        context_window: 400000,
+        multi_agent_version: 'v1',
+        default_reasoning_level: 'high',
+        priority: 1,
+        base_instructions: 'Keep my instructions',
+        experimental_supported_tools: ['custom_tool'],
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'user low' },
+          { effort: 'medium', description: 'user med' },
+          { effort: 'custom_x', description: 'custom effort' },
+        ],
+        model_messages: {
+          instructions_template: 'keep me',
+        },
+        service_tiers: [
+          { id: 'flex', name: 'My Flex', description: 'custom flex override' },
+          { id: 'my_tier', name: 'My Tier', description: 'custom only' },
+        ],
+        additional_speed_tiers: ['turbo', 'custom_speed'],
+      },
+      {
+        slug: 'dbcc/gpt-6.2-sol',
+        display_name: 'Custom Sol',
+        context_window: 256000,
+        multi_agent_version: 'v1',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'low' },
+          { effort: 'medium', description: 'med' },
+        ],
+      },
+      {
+        slug: 'local/my-only-model',
+        display_name: 'Local Only',
+        context_window: 64000,
+        supported_reasoning_levels: [{ effort: 'medium', description: 'med' }],
+      },
+    ],
+  };
+
+  const builtinCatalog = {
+    models: [
+      {
+        slug: 'gpt-6.3-astra',
+        display_name: 'Built-in Astra',
+        context_window: 200000,
+        multi_agent_version: 'v2',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'builtin low' },
+          { effort: 'medium', description: 'builtin med' },
+          { effort: 'high', description: 'builtin high' },
+          { effort: 'persistent', description: 'builtin persistent' },
+        ],
+        model_messages: {
+          instructions_template: 'must NOT overwrite',
+          persistent_turn_budget: 24,
+          persistent_instructions: 'Stay persistent until done.',
+        },
+        service_tiers: [
+          { id: 'flex', name: 'Builtin Flex', description: 'builtin flex' },
+          { id: 'priority', name: 'Priority', description: 'builtin priority' },
+        ],
+        additional_speed_tiers: ['standard', 'turbo'],
+      },
+      {
+        slug: 'gpt-6.2-sol',
+        display_name: 'Built-in Sol',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'low' },
+          { effort: 'medium', description: 'med' },
+          { effort: 'high', description: 'high' },
+          { effort: 'ultra', description: 'ultra' },
+        ],
+      },
+    ],
+  };
+
+  const result = mergeModelCatalogWithBuiltin(userCatalog, builtinCatalog);
+  assert.equal(result.catalog.schema_version, 2);
+  assert.equal(result.mergedCount, 2);
+
+  const astra = result.catalog.models.find((m) => m.slug === 'dbcc/gpt-6.3-astra');
+  assert.equal(astra.display_name, 'Custom Astra');
+  assert.equal(astra.description, 'My custom proxy model');
+  assert.equal(astra.context_window, 400000);
+  assert.equal(astra.multi_agent_version, 'v1');
+  assert.equal(astra.default_reasoning_level, 'high');
+  assert.equal(astra.priority, 1);
+  assert.equal(astra.base_instructions, 'Keep my instructions');
+  assert.deepEqual(astra.experimental_supported_tools, ['custom_tool']);
+  assert.deepEqual(
+    astra.supported_reasoning_levels.map((e) => e.effort),
+    ['low', 'medium', 'high', 'persistent', 'custom_x'],
+  );
+  assert.equal(astra.model_messages.instructions_template, 'keep me');
+  assert.equal(astra.model_messages.persistent_turn_budget, 24);
+  assert.equal(astra.model_messages.persistent_instructions, 'Stay persistent until done.');
+  assert.deepEqual(astra.service_tiers, [
+    { id: 'flex', name: 'My Flex', description: 'custom flex override' },
+    { id: 'priority', name: 'Priority', description: 'builtin priority' },
+    { id: 'my_tier', name: 'My Tier', description: 'custom only' },
+  ]);
+  assert.deepEqual(astra.additional_speed_tiers, ['standard', 'turbo', 'custom_speed']);
+
+  const sol = result.catalog.models.find((m) => m.slug === 'dbcc/gpt-6.2-sol');
+  assert.deepEqual(
+    sol.supported_reasoning_levels.map((e) => e.effort),
+    ['low', 'medium', 'high', 'ultra'],
+  );
+  assert.ok(!sol.supported_reasoning_levels.some((e) => e.effort === 'persistent'));
+
+  const localOnly = result.catalog.models.find((m) => m.slug === 'local/my-only-model');
+  assert.equal(localOnly.display_name, 'Local Only');
+  assert.deepEqual(localOnly.supported_reasoning_levels, [{ effort: 'medium', description: 'med' }]);
+
+  assert.ok(result.addedEfforts.some((e) => e.slug === 'dbcc/gpt-6.3-astra' && e.effort === 'persistent'));
+  assert.ok(!result.addedEfforts.some((e) => e.slug === 'dbcc/gpt-6.2-sol' && e.effort === 'persistent'));
+
+  // Plain array shape is preserved.
+  const arrayResult = mergeModelCatalogWithBuiltin(userCatalog.models, builtinCatalog.models);
+  assert.ok(Array.isArray(arrayResult.catalog));
+  assert.equal(arrayResult.mergedCount, 2);
+});
+
+test('model-catalog-sync: overlay is passed to codex app-server without touching user files, and side chat falls back from persistent', async () => {
+  const root = makeTempDir();
+  const codexHome = join(root, 'codex-home');
+  const dataDir = join(root, 'data-dir');
+  const argvLog = join(root, 'argv.jsonl');
+  const rpcLog = join(root, 'rpc.jsonl');
+  mkdirSync(codexHome, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const userModelsPath = join(codexHome, 'models.json');
+  const configPath = join(codexHome, 'config.toml');
+  const userModelsContent = JSON.stringify({
+    models: [
+      {
+        slug: 'dbcc/gpt-6.3-astra',
+        display_name: 'Custom Astra',
+        context_window: 400000,
+        multi_agent_version: 'v1',
+        supported_reasoning_levels: [{ effort: 'medium', description: 'med' }],
+      },
+    ],
+  }, null, 2);
+  const configContent = `model_catalog_json = ${JSON.stringify(userModelsPath)}\n`;
+  writeFileSync(userModelsPath, userModelsContent, 'utf8');
+  writeFileSync(configPath, configContent, 'utf8');
+
+  const script = `
+    import { appendFileSync, readdirSync } from 'node:fs';
+    import readline from 'node:readline';
+
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify({ args, codexHome: process.env.CODEX_HOME }) + '\\n');
+
+    if (args[0] === 'debug' && args[1] === 'models') {
+      const files = readdirSync(process.env.CODEX_HOME);
+      if (files.length !== 0) {
+        process.stderr.write('probe dir was not empty: ' + files.join(','));
+        process.exit(1);
+      }
+      process.stdout.write(JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.3-astra',
+            supported_reasoning_levels: [
+              { effort: 'medium', description: 'med' },
+              { effort: 'persistent', description: 'persistent' },
+            ],
+            model_messages: {
+              persistent_turn_budget: 12,
+              persistent_instructions: 'keep going',
+            },
+          },
+        ],
+      }));
+      process.exit(0);
+    }
+
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    rl.on('line', (line) => {
+      const msg = JSON.parse(line);
+      appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify(msg) + '\\n');
+      if (msg.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex/0.179.0', codexHome: process.env.CODEX_HOME } });
+      } else if (msg.method === 'thread/start') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'side_thr_1' } } });
+      } else if (msg.method === 'turn/start') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'side_turn_1' } } });
+        send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'side_turn_1', status: 'completed' } } });
+      }
+    });
+  `;
+
+  let adapter;
+  try {
+    const mockBin = writeExecutableWrapper(root, 'codex', script);
+    const env = { PATH: '', CODEX_HOME: codexHome };
+
+    const overlay = await prepareRuntimeModelCatalogOverlay({ binPath: mockBin, env, dataDir });
+    assert.ok(overlay);
+    assert.equal(overlay.mergedCount, 1);
+    assert.equal(overlay.overlayPath, join(dataDir, 'runtime-models.json'));
+    assert.ok(existsSync(overlay.overlayPath));
+    // User files remain untouched.
+    assert.equal(readFileSync(userModelsPath, 'utf8'), userModelsContent);
+    assert.equal(readFileSync(configPath, 'utf8'), configContent);
+
+    const written = JSON.parse(readFileSync(overlay.overlayPath, 'utf8'));
+    assert.deepEqual(
+      written.models[0].supported_reasoning_levels.map((e) => e.effort),
+      ['medium', 'persistent'],
+    );
+    assert.equal(written.models[0].model_messages.persistent_turn_budget, 12);
+
+    adapter = new CodexAppServerAdapter({ binPath: mockBin, env, dataDir });
+    let turnDone;
+    const donePromise = new Promise((resolveDone) => { turnDone = resolveDone; });
+    await adapter.startSideTurn({
+      cwd: root,
+      model: 'dbcc/gpt-6.3-astra',
+      reasoningEffort: 'persistent',
+      prompt: 'Quick side question',
+      onDone: (res) => turnDone(res),
+      onError: (err) => turnDone({ status: 'failed', error: err.message }),
+    });
+    const result = await donePromise;
+    assert.equal(result.status, 'completed');
+
+    const argvEntries = readFileSync(argvLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const appServerEntry = argvEntries.find((e) => e.args.includes('app-server'));
+    assert.ok(appServerEntry);
+    assert.deepEqual(appServerEntry.args, [
+      '-c',
+      `model_catalog_json=${JSON.stringify(overlay.overlayPath)}`,
+      'app-server',
+      '--listen',
+      'stdio://',
+    ]);
+
+    const rpcEntries = readFileSync(rpcLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const turnStart = rpcEntries.find((e) => e.method === 'turn/start');
+    assert.ok(turnStart);
+    assert.equal(turnStart.params.effort, 'medium');
+
+    // Also verify non-persistent effort passes through untouched.
+    let turnDone2;
+    const donePromise2 = new Promise((resolveDone) => { turnDone2 = resolveDone; });
+    await adapter.startSideTurn({
+      sideProviderThreadId: 'side_thr_1',
+      cwd: root,
+      model: 'dbcc/gpt-6.3-astra',
+      reasoningEffort: 'high',
+      prompt: 'Follow-up side question',
+      onDone: (res) => turnDone2(res),
+      onError: (err) => turnDone2({ status: 'failed', error: err.message }),
+    });
+    await donePromise2;
+    const rpcEntries2 = readFileSync(rpcLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const turnStarts = rpcEntries2.filter((e) => e.method === 'turn/start');
+    assert.equal(turnStarts[1].params.effort, 'high');
+  } finally {
+    await adapter?.shutdown().catch(() => {});
     rmSync(root, { recursive: true, force: true });
   }
 });

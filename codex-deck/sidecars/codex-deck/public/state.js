@@ -15,6 +15,7 @@ const VALID_EFFORT_LABELS = {
   xhigh: '极高 (xhigh)',
   max: '最大 (max)',
   ultra: '极限 (ultra)',
+  persistent: '持续 (persistent)',
 };
 
 const GOAL_STATUS_META = {

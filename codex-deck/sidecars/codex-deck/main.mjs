@@ -39,7 +39,7 @@ export async function startSidecar({ env = process.env, allowProcessRestart = tr
   const dataDir = getDefaultDataDir(env);
   const store = createStore({ dataDir });
   const bus = createEventBus();
-  const provider = createCodexProvider({ env });
+  const provider = createCodexProvider({ env, dataDir });
   const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
   const publicDir = join(__dirname, 'public');
 

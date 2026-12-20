@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { buildCodexEnv, probeCodexVersion } from './codex-env.mjs';
+import { prepareRuntimeModelCatalogOverlay } from './model-catalog-sync.mjs';
 import {
   createEvent,
   formatCommand,
@@ -744,17 +745,20 @@ export class CodexAppServerAdapter {
    * @param {object} [options]
    * @param {string | null} [options.binPath]
    * @param {Record<string, string | undefined>} [options.env]
+   * @param {string | null} [options.dataDir]
    * @param {number} [options.rpcTimeoutMs]
    * @param {number} [options.initTimeoutMs]
    */
   constructor({
     binPath = null,
     env = process.env,
+    dataDir = null,
     rpcTimeoutMs = 30000,
     initTimeoutMs = 10000,
   } = {}) {
     this.binPath = binPath;
     this.env = env;
+    this.dataDir = dataDir;
     this.rpcTimeoutMs = rpcTimeoutMs;
     this.initTimeoutMs = initTimeoutMs;
 
@@ -804,7 +808,23 @@ export class CodexAppServerAdapter {
   }
 
   async _spawnAndHandshake() {
-    const child = spawn(this.binPath, ['app-server', '--listen', 'stdio://'], {
+    const args = [];
+    if (this.dataDir) {
+      const overlay = await prepareRuntimeModelCatalogOverlay({
+        binPath: this.binPath,
+        env: this.env,
+        dataDir: this.dataDir,
+      });
+      if (this._shuttingDown) {
+        throw new Error('CodexAppServerAdapter is shutting down');
+      }
+      if (overlay?.overlayPath) {
+        args.push('-c', `model_catalog_json=${JSON.stringify(overlay.overlayPath)}`);
+      }
+    }
+    args.push('app-server', '--listen', 'stdio://');
+
+    const child = spawn(this.binPath, args, {
       env: buildCodexEnv(this.env),
       shell: false,
       windowsHide: true,
@@ -1899,7 +1919,8 @@ export class CodexAppServerAdapter {
   }) {
     await this.ensureReady();
     const resolvedModel = model && model !== 'default' ? model : null;
-    const resolvedEffort = reasoningEffort || null;
+    const rawEffort = reasoningEffort || null;
+    const resolvedEffort = rawEffort === 'persistent' ? 'medium' : rawEffort;
     const readOnlySandboxPolicy = { type: 'readOnly', networkAccess: false };
 
     let targetThreadId = sideProviderThreadId || null;

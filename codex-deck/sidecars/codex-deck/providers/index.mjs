@@ -3,6 +3,12 @@ import { CodexAppServerAdapter } from './codex-app-server.mjs';
 import { buildCodexEnv, findCodexBinary, probeCodexVersion } from './codex-env.mjs';
 import { CodexExecAdapter } from './codex-exec.mjs';
 import { createEvent, mapPermissionMode, PERMISSION_MODES } from './interface.mjs';
+import {
+  mergeModelCatalogWithBuiltin,
+  parseModelCatalogPathFromToml,
+  prepareRuntimeModelCatalogOverlay,
+  resolveBaseModelSlug,
+} from './model-catalog-sync.mjs';
 
 export {
   buildCodexEnv,
@@ -11,8 +17,12 @@ export {
   createEvent,
   findCodexBinary,
   mapPermissionMode,
+  mergeModelCatalogWithBuiltin,
+  parseModelCatalogPathFromToml,
   PERMISSION_MODES,
+  prepareRuntimeModelCatalogOverlay,
   probeCodexVersion,
+  resolveBaseModelSlug,
 };
 
 /**
@@ -22,6 +32,7 @@ export {
  * @param {object} [options]
  * @param {Record<string, string | undefined>} [options.env]
  * @param {string | null} [options.binPath]
+ * @param {string | null} [options.dataDir]
  * @param {number} [options.rpcTimeoutMs]
  * @param {number} [options.initTimeoutMs]
  * @param {CodexAppServerAdapter} [options.appAdapter]
@@ -30,6 +41,7 @@ export {
 export function createCodexProvider({
   env = process.env,
   binPath,
+  dataDir = null,
   rpcTimeoutMs,
   initTimeoutMs,
   appAdapter: customAppAdapter,
@@ -74,6 +86,7 @@ export function createCodexProvider({
       appAdapter = new CodexAppServerAdapter({
         binPath: resolveBinary(),
         env,
+        ...(dataDir ? { dataDir } : {}),
         ...(rpcTimeoutMs !== undefined ? { rpcTimeoutMs } : {}),
         ...(initTimeoutMs !== undefined ? { initTimeoutMs } : {}),
       });
