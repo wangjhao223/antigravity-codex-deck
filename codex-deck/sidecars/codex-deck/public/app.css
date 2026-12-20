@@ -1808,6 +1808,16 @@ details[open] > summary .ui-icon-chevron {
   max-width: 100%;
 }
 
+/* Compact stack for consecutive thinking & tool-call process steps */
+.process-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Collapsible Activity Group (Antigravity quiet borderless "工作了 X 分 Y 秒 ›" style) */
 .activity-group {
   border: none;
@@ -1821,9 +1831,10 @@ details[open] > summary .ui-icon-chevron {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 2px 4px 2px 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-2xs);
+  line-height: 1.42;
   color: var(--muted);
   user-select: none;
   border-radius: var(--r-sm);
@@ -1839,10 +1850,20 @@ details[open] > summary .ui-icon-chevron {
   color: var(--fg);
 }
 
+.activity-group-summary .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.activity-group-summary .cmd-status-dot {
+  width: 6px;
+  height: 6px;
+}
+
 .activity-group-summary .ui-icon-chevron {
-  width: 13px;
-  height: 13px;
-  opacity: 0.72;
+  width: 12px;
+  height: 12px;
+  opacity: 0.65;
   transition: transform 0.14s ease, opacity 0.14s ease;
 }
 
@@ -1867,14 +1888,14 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .activity-group-body {
-  margin-top: 8px;
+  margin-top: 4px;
   margin-left: 4px;
-  padding: 2px 0 2px 12px;
+  padding: 2px 0 2px 10px;
   border-left: 1.5px solid var(--line);
   background: transparent;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -1882,8 +1903,80 @@ details[open] > summary .ui-icon-chevron {
 
 .activity-detail-meta {
   font-size: var(--text-2xs);
+  line-height: 1.38;
   color: var(--muted);
-  padding: 0 2px 2px;
+  opacity: 0.85;
+  padding: 0 2px 1px;
+}
+
+.activity-group-body .event-thinking.is-nested,
+.activity-group-body .event-command.is-nested,
+.activity-group-body .event-file-change.is-nested {
+  border-radius: var(--r-sm);
+}
+
+.activity-group-body .event-thinking.is-nested > summary,
+.activity-group-body .event-command.is-nested > summary,
+.activity-group-body .event-file-change.is-nested > summary,
+.activity-group-body .event-file-change.is-nested .fc-summary {
+  padding: 4px 8px;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  line-height: 1.38;
+}
+
+.activity-group-body .event-thinking.is-nested > summary .ui-icon,
+.activity-group-body .event-command.is-nested > summary .ui-icon,
+.activity-group-body .event-file-change.is-nested > summary .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.activity-group-body .cmd-status-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.activity-group-body .cmd-summary-line {
+  font-size: var(--text-2xs);
+}
+
+.activity-group-body .cmd-exit-pill {
+  font-size: var(--text-2xs);
+  padding: 1px 6px;
+}
+
+.activity-group-body .fc-kind {
+  font-size: var(--text-2xs);
+  padding: 1px 5px;
+}
+
+.activity-group-body .fc-path {
+  font-size: var(--text-2xs);
+}
+
+.activity-group-body .thinking-body {
+  padding: 6px 10px 8px;
+  font-size: var(--text-2xs);
+  line-height: 1.48;
+}
+
+.activity-group-body .cmd-body {
+  padding: 6px 8px;
+  gap: 5px;
+}
+
+.activity-group-body .cmd-full-cmd,
+.activity-group-body .cmd-output {
+  font-size: var(--text-2xs);
+  line-height: 1.45;
+}
+
+.activity-group-body .event-status-line {
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+  padding: 1px 4px;
+  gap: 5px;
 }
 
 /* Task Plan Progress Card */
@@ -1948,10 +2041,10 @@ details[open] > summary .ui-icon-chevron {
 .activity-waiting {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: var(--text-xs);
+  gap: 6px;
+  font-size: var(--text-2xs);
   color: var(--muted);
-  padding: 6px 2px;
+  padding: 2px 2px;
 }
 
 .plan-progress-bar-wrap {
@@ -2072,32 +2165,97 @@ details[open] > summary .ui-icon-chevron {
 
 /* Directly visible concise thinking summary block */
 .thinking-inline {
-  border-left: 2px solid var(--card-line);
-  padding: 2px 0 2px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--card-line) 75%, transparent);
+  padding: 2px 0 2px 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  font-size: var(--text-2xs);
+  font-weight: 460;
+  line-height: 1.48;
+  color: var(--muted);
   min-width: 0;
   max-width: 100%;
 }
 
+.thinking-inline.is-compact {
+  display: block;
+  padding: 1px 0 1px 8px;
+}
+
 .thinking-inline.is-streaming {
-  border-left-color: var(--pri);
+  border-left-color: color-mix(in srgb, var(--pri) 75%, transparent);
+}
+
+.thinking-inline.is-streaming .thinking-inline-label .ui-icon,
+.thinking-inline.is-streaming .thinking-inline-head .ui-icon {
+  color: var(--pri);
+  animation: pulse-opacity 1.2s ease-in-out infinite;
+}
+
+.thinking-inline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  vertical-align: -1px;
+}
+
+.thinking-inline-label .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.thinking-inline-sep {
+  display: inline;
+  margin: 0 5px;
+  color: var(--muted);
+  opacity: 0.65;
+}
+
+.thinking-inline-inline-text {
+  color: color-mix(in srgb, var(--fg) 76%, var(--muted));
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.thinking-inline-inline-text strong {
+  color: color-mix(in srgb, var(--fg) 82%, var(--muted));
+  font-weight: 540;
+}
+
+.thinking-inline-inline-text .md-inline-code,
+.thinking-inline-body .md-inline-code {
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
 }
 
 .thinking-inline-head {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
+  gap: 4px;
+  margin-bottom: 2px;
+  font-size: var(--text-2xs);
   font-weight: 500;
+  line-height: 1.35;
   color: var(--muted);
 }
 
+.thinking-inline-head .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
 .thinking-inline-body {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.58;
+  color: color-mix(in srgb, var(--fg) 72%, var(--muted));
+  font-size: var(--text-2xs);
+  font-weight: 460;
+  line-height: 1.48;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -2113,12 +2271,22 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .thinking-inline-body p {
-  margin: 0 0 6px;
+  margin: 2px 0;
+}
+
+.thinking-inline-body ul,
+.thinking-inline-body ol {
+  margin: 2px 0;
+  padding-left: 16px;
+}
+
+.thinking-inline-body li {
+  margin: 1px 0;
 }
 
 .thinking-inline-body strong {
-  color: var(--fg);
-  font-weight: 640;
+  color: color-mix(in srgb, var(--fg) 80%, var(--muted));
+  font-weight: 540;
 }
 
 .cmd-status-dot {
@@ -4346,6 +4514,15 @@ body.is-col-resizing {
   50% {
     opacity: 0.45;
     transform: scale(0.85);
+  }
+}
+
+@keyframes pulse-opacity {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
   }
 }
 

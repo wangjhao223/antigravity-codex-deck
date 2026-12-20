@@ -3324,11 +3324,46 @@ function renderActivityGroupHtml(group, state, turn = null, totalActivityGroups 
   `;
 }
 
+function getCompactThinkingInlineText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  if (/^(?:#{1,6}\s|>|[-*+]\s|\d+\.\s|```|~~~|-{3,}|\*{3,}|_{3,})/.test(trimmed)) {
+    return null;
+  }
+  let candidate = trimmed;
+  const boldMatch = candidate.match(/^\*\*([\s\S]+)\*\*$/);
+  if (boldMatch && !boldMatch[1].includes('**')) {
+    candidate = boldMatch[1].trim();
+  } else {
+    const underscoreBoldMatch = candidate.match(/^__([\s\S]+)__$/);
+    if (underscoreBoldMatch && !underscoreBoldMatch[1].includes('__')) {
+      candidate = underscoreBoldMatch[1].trim();
+    }
+  }
+  if (!candidate) return null;
+  const plain = candidate
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`~]/g, '')
+    .trim();
+  if (plain.length > 140) return null;
+  return candidate;
+}
+
 function renderThinkingInlineHtml(block) {
   const text = String(block?.text || '').trim();
   if (!text) return '';
+  const streamCls = block.streaming ? ' is-streaming' : '';
+  const compactCandidate = getCompactThinkingInlineText(text);
+  if (compactCandidate) {
+    const renderedInline = renderMarkdown(compactCandidate).trim();
+    const unwrapped = renderedInline.match(/^<p>([\s\S]*)<\/p>$/);
+    if (unwrapped) {
+      const label = block.streaming ? '正在思考' : '思考过程';
+      return `<div class="thinking-inline is-compact${streamCls}"><span class="thinking-inline-label">${ICONS.spark}<span>${label}</span></span><span class="thinking-inline-sep" aria-hidden="true">·</span><span class="thinking-inline-inline-text">${unwrapped[1]}</span></div>`;
+    }
+  }
   return `
-    <div class="thinking-inline ${block.streaming ? 'is-streaming' : ''}">
+    <div class="thinking-inline is-multiline${streamCls}">
       <div class="thinking-inline-head">
         ${ICONS.spark}
         <span>${block.streaming ? '正在思考...' : '思考过程'}</span>
@@ -3338,6 +3373,30 @@ function renderThinkingInlineHtml(block) {
   `;
 }
 
+function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock) {
+  const parts = [];
+  let processBuffer = [];
+
+  const flushProcessBuffer = () => {
+    if (processBuffer.length === 0) return;
+    parts.push(`<div class="process-trace">${processBuffer.join('')}</div>`);
+    processBuffer = [];
+  };
+
+  for (const block of displayBlocks) {
+    const html = renderBlock(block);
+    if (!html) continue;
+    if (block.kind === 'thinking' || block.kind === 'activity_group') {
+      processBuffer.push(html);
+    } else {
+      flushProcessBuffer();
+      parts.push(html);
+    }
+  }
+  flushProcessBuffer();
+  return parts.join('');
+}
+
 function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false } = {}) {
   const isTurnActive = turn.status === 'running' || turn.status === 'waiting_approval';
   const rawBlocks = groupTurnEvents(turn.events || [], activeApprovals, turn.id, isTurnActive);
@@ -3345,7 +3404,7 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
 
   const planHtml = renderPlanProgressHtml(plan, turn.id, isTurnActive, state);
   const totalActivityGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
-  const blocksHtml = displayBlocks.map((block) => {
+  const blocksHtml = renderTurnBlocksWithProcessTraces(displayBlocks, (block) => {
     if (block.kind === 'text') {
       return `<div class="event-markdown">${renderMarkdown(block.text)}</div>`;
     }
@@ -3372,7 +3431,7 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
       return renderActivityGroupHtml(block, state, turn, totalActivityGroups);
     }
     return '';
-  }).join('');
+  });
 
   const hasPendingQuestion = activeApprovals.some(
     (a) => (a.turnId === turn.id || !a.turnId) && (a.kind === 'user_input' || a.kind === 'elicitation')
@@ -4240,11 +4299,11 @@ function renderSideChatMessagesHtml(sideChat) {
   return turns.map((turn) => {
     const isRunning = turn.status === 'running';
     const blocks = groupTurnEvents(turn.events || [], [], `side:${turn.id}`, isRunning);
-    const bodyHtml = blocks.map((b) => {
+    const bodyHtml = renderTurnBlocksWithProcessTraces(blocks, (b) => {
       if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
       if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
       return '';
-    }).join('');
+    });
     return `
       <div class="side-turn">
         ${turn.prompt ? `<div class="side-user-msg">${escapeHtml(turn.prompt)}</div>` : ''}
@@ -4281,12 +4340,12 @@ function renderSubagentDetailHtml(state) {
       const rawBlocks = groupTurnEvents(turn.events || [], [], `sub:${ins.agentThreadId}:${turn.id}`, isRunning);
       const { displayBlocks } = collapseTurnBlocks(rawBlocks, `sub:${turn.id}`, isRunning);
       const totalGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
-      const renderedBlocks = displayBlocks.map((b) => {
+      const renderedBlocks = renderTurnBlocksWithProcessTraces(displayBlocks, (b) => {
         if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
         if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
         if (b.kind === 'activity_group') return renderActivityGroupHtml(b, state, turn, totalGroups);
         return '';
-      }).join('');
+      });
       const dur = formatWorkDuration(turn.durationMs || (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : 0));
       return `
         <div class="subagent-turn-card">
