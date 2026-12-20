@@ -56,9 +56,9 @@ function createAppStore() {
     sidebarOpen: false,
     sidebarCollapsed: false,
     diffDrawerOpen: false,
-    rightPanelOpen: true,
+    rightPanelOpen: false,
     rightPanelUserToggled: false,
-    rightPanelTab: 'status', // 'status' | 'side' | 'diff'
+    rightPanelTab: 'side', // 'side' | 'diff' | 'subagent'
     openDropdown: null, // 'project' | 'model' | 'effort' | 'permission' | null
     showArchived: false,
 

@@ -66,7 +66,7 @@ const FALLBACK_BUILTIN_SLASH_COMMANDS = [
   { name: 'effort', usage: '/effort [强度]', desc: '切换推理深度（low/medium/high/xhigh/max/ultra）', group: '内置命令', acceptsArgs: true },
   { name: 'permissions', usage: '/permissions [模式]', desc: '切换权限模式（supervised/read-only/workspace-write/full-access）', group: '内置命令', acceptsArgs: true },
   { name: 'diff', usage: '/diff', desc: '打开右侧「改动 Diff」面板', group: '内置命令', acceptsArgs: false },
-  { name: 'status', usage: '/status', desc: '打开右侧「状态与子代理」面板并刷新', group: '内置命令', acceptsArgs: false },
+  { name: 'status', usage: '/status', desc: '展开左侧状态栏并刷新状态', group: '内置命令', acceptsArgs: false },
   { name: 'mcp', usage: '/mcp', desc: '查看 Codex 已加载的 MCP 服务状态', group: '内置命令', acceptsArgs: false },
   { name: 'skills', usage: '/skills', desc: '实时刷新并查看本机与插件的 Codex Skills', group: '内置命令', acceptsArgs: false },
   { name: 'plugins', usage: '/plugins', desc: '查看 Codex 已安装的插件状态', group: '内置命令', acceptsArgs: false },
@@ -403,9 +403,16 @@ async function tryExecuteSlashCommand(rawInput) {
 
     case 'status':
       clearInput();
-      state.rightPanelUserToggled = true;
-      state.rightPanelOpen = true;
-      state.rightPanelTab = 'status';
+      if (state.layoutMode === 'narrow') {
+        state.sidebarOpen = true;
+      } else {
+        state.sidebarCollapsed = false;
+      }
+      if (statusDockCollapsed) {
+        statusDockCollapsed = false;
+        saveStatusDockCollapsed(false);
+      }
+      lastSig.statusDock = '';
       store.notify(true);
       void runBootstrap();
       showToast('已刷新状态栏');
@@ -853,6 +860,7 @@ async function handlePickNativeDirectory(target = 'modal') {
 // Render signatures to prevent unnecessary DOM churn on unaffected panes
 const lastSig = {
   sidebar: '',
+  statusDock: '',
   topbar: '',
   diagnostic: '',
   approvals: '',
@@ -892,15 +900,29 @@ function clampRightPanelWidth(widthPx) {
   return Math.max(260, Math.min(maxW, Math.round(widthPx)));
 }
 
+const STATUS_DOCK_COLLAPSED_STORAGE_KEY = 'codex_deck_status_dock_collapsed';
+let statusDockCollapsed = (() => {
+  try {
+    return window.localStorage?.getItem(STATUS_DOCK_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
+function saveStatusDockCollapsed(collapsed) {
+  try {
+    window.localStorage?.setItem(STATUS_DOCK_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 function getTargetRightPanelWidth(state) {
   if (!state?.rightPanelOpen || state?.layoutMode === 'narrow') return 0;
   if (rightPanelCustomWidth) {
     return clampRightPanelWidth(rightPanelCustomWidth);
   }
-  const isWideTab = state.rightPanelTab === 'diff'
-    || state.rightPanelTab === 'side'
-    || (state.rightPanelTab === 'status' && subagentInspector.open);
-  return isWideTab ? 400 : 296;
+  return 400;
 }
 
 function clampLeftSidebarWidth(widthPx, state = store?.getState?.()) {
@@ -935,6 +957,7 @@ function applyRightPanelWidth(state) {
 }
 
 let sideChatDraftText = '';
+let prevRightPanelTab = 'side';
 let subagentInspector = {
   open: false,
   agentThreadId: '',
@@ -955,9 +978,9 @@ function stopSubagentPoll() {
   }
 }
 
-function closeSubagentInspector() {
+function resetSubagentInspector() {
   stopSubagentPoll();
-  if (!subagentInspector.open) return;
+  if (!subagentInspector.open) return false;
   subagentInspector = {
     open: false,
     agentThreadId: '',
@@ -971,7 +994,22 @@ function closeSubagentInspector() {
     version: subagentInspector.version + 1,
   };
   lastSig.diff = '';
+  lastSig.statusDock = '';
+  return true;
+}
+
+function closeSubagentInspector() {
+  const state = store.getState();
+  resetSubagentInspector();
+  if (state.rightPanelTab === 'subagent') {
+    state.rightPanelTab = prevRightPanelTab === 'diff' ? 'diff' : 'side';
+  }
   store.notify(true);
+  if (state.rightPanelOpen && state.rightPanelTab === 'diff' && state.activeThreadId) {
+    void refreshThreadDiff(state.activeThreadId, { silent: true });
+  } else if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+    void loadSideChat(state.activeThreadId);
+  }
 }
 
 async function fetchSubagentDetail(agentThreadId, { silent = false } = {}) {
@@ -1022,9 +1060,12 @@ function openSubagentInspector({ agentThreadId, label = '', model = '', status =
     return;
   }
   const state = store.getState();
+  if (state.rightPanelTab === 'diff' || state.rightPanelTab === 'side') {
+    prevRightPanelTab = state.rightPanelTab;
+  }
   state.rightPanelUserToggled = true;
   state.rightPanelOpen = true;
-  state.rightPanelTab = 'status';
+  state.rightPanelTab = 'subagent';
   subagentInspector = {
     open: true,
     agentThreadId,
@@ -1038,6 +1079,7 @@ function openSubagentInspector({ agentThreadId, label = '', model = '', status =
     version: subagentInspector.version + 1,
   };
   lastSig.diff = '';
+  lastSig.statusDock = '';
   store.notify(true);
   void fetchSubagentDetail(agentThreadId);
   if (status === 'running') {
@@ -1306,6 +1348,7 @@ async function loadSideChat(threadId) {
 
 function openSideChatTab(initialQuestion = '') {
   const state = store.getState();
+  resetSubagentInspector();
   state.rightPanelUserToggled = true;
   state.rightPanelOpen = true;
   state.rightPanelTab = 'side';
@@ -1442,7 +1485,10 @@ const ICONS = {
 function mountShell() {
   rootEl.innerHTML = `
     <div id="sidebar-backdrop" class="drawer-backdrop hidden"></div>
-    <aside id="sidebar-panel" class="sidebar" aria-label="项目与对话列表"></aside>
+    <aside id="sidebar-panel" class="sidebar" aria-label="项目与对话列表">
+      <div id="sidebar-main" class="sidebar-main"></div>
+      <div id="sidebar-status-dock" class="sidebar-status-dock"></div>
+    </aside>
     <div id="left-sidebar-resizer" class="left-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调节左侧栏宽度" title="拖拽调节左侧栏宽度（双击恢复默认）"></div>
     <main class="main-pane">
       <header id="topbar" class="topbar"></header>
@@ -1477,6 +1523,8 @@ function mountShell() {
   els = {
     sidebarBackdrop: document.getElementById('sidebar-backdrop'),
     sidebar: document.getElementById('sidebar-panel'),
+    sidebarMain: document.getElementById('sidebar-main'),
+    statusDock: document.getElementById('sidebar-status-dock'),
     leftResizer: document.getElementById('left-sidebar-resizer'),
     topbar: document.getElementById('topbar'),
     diagnostic: document.getElementById('diagnostic-banner'),
@@ -1514,13 +1562,6 @@ function setupLayoutObserver() {
         state.sidebarOpen = false;
       }
       changed = true;
-    }
-    if (!state.rightPanelUserToggled) {
-      const autoRightOpen = width >= 1040;
-      if (state.rightPanelOpen !== autoRightOpen) {
-        state.rightPanelOpen = autoRightOpen;
-        changed = true;
-      }
     }
     if (changed) {
       store.notify();
@@ -1719,7 +1760,7 @@ function saveQuickRefreshSnapshot(state) {
       activeThreadId: state.activeThreadId || null,
       rightPanelOpen: Boolean(state.rightPanelOpen),
       rightPanelUserToggled: Boolean(state.rightPanelUserToggled),
-      rightPanelTab: state.rightPanelTab === 'diff' || state.rightPanelTab === 'side' ? state.rightPanelTab : 'status',
+      rightPanelTab: state.rightPanelTab === 'diff' ? 'diff' : 'side',
       sidebarCollapsed: Boolean(state.sidebarCollapsed),
       ts: Date.now(),
     };
@@ -2410,6 +2451,7 @@ function buildThreadSummaryText(state) {
 
 function renderAll(state) {
   renderSidebar(state);
+  renderSidebarStatusDock(state);
   renderTopbar(state);
   renderDiagnosticBanner(state);
   scheduleChatRender(state);
@@ -2446,7 +2488,7 @@ function renderSidebar(state) {
     activeThreadId: state.activeThreadId,
     showArchived: state.showArchived,
     editingThreadId: state.editingThreadId,
-    codex: state.codex ? [state.codex.available, state.codex.mode, state.codex.version, state.codex.needsLogin] : null,
+    hasProjects: state.projects.length > 0,
   });
 
   if (sig === lastSig.sidebar) return;
@@ -2573,15 +2615,7 @@ function renderSidebar(state) {
     bodyHtml = groups.join('');
   }
 
-  const codexLabel = !state.codex
-    ? '检测中...'
-    : !state.codex.available
-      ? 'Codex 未就绪'
-      : state.codex.needsLogin
-        ? 'Codex 未登录'
-        : `${state.codex.version || 'codex'} · ${state.codex.mode || 'app-server'}`;
-
-  els.sidebar.innerHTML = `
+  els.sidebarMain.innerHTML = `
     <div class="sidebar-header">
       <div class="brand-title">
         ${ICONS.brand}
@@ -2595,14 +2629,10 @@ function renderSidebar(state) {
       </div>
     </div>
     <div class="sidebar-scroll">${bodyHtml}</div>
-    <div class="sidebar-footer">
-      <span class="sidebar-footer-info" title="${escapeHtml(state.codex?.binPath || '')}">${escapeHtml(codexLabel)}</span>
-      <button type="button" class="mini-icon-btn" data-action="refresh-bootstrap" title="重新检测状态">${ICONS.refresh}</button>
-    </div>
   `;
 
   if (state.editingThreadId) {
-    const renameInput = els.sidebar.querySelector('.thread-rename-input');
+    const renameInput = els.sidebarMain.querySelector('.thread-rename-input');
     if (renameInput) {
       renameInput.focus();
       renameInput.select();
@@ -2683,7 +2713,7 @@ function renderTopbar(state) {
         ? `<button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'diff' ? 'btn-primary' : 'btn-ghost'}" data-action="open-diff-tab" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
         : ''}
       <button type="button" class="btn btn-ghost btn-icon ${isQuickRefreshing ? 'is-spinning' : ''}" data-action="quick-refresh" ${isQuickRefreshing ? 'disabled' : ''} title="快捷刷新（重载界面并同步最新状态；Shift+点击仅同步状态）" aria-label="快捷刷新（重载界面并同步最新状态）">${ICONS.refresh}</button>
-      <button type="button" class="btn btn-ghost btn-icon ${state.rightPanelOpen ? 'is-active-toggle' : ''}" data-action="toggle-right-panel" title="${state.rightPanelOpen ? '收起右侧状态栏' : '展开右侧状态栏'}">${ICONS.panelRight}</button>
+      <button type="button" class="btn btn-ghost btn-icon ${state.rightPanelOpen ? 'is-active-toggle' : ''}" data-action="toggle-right-panel" title="${state.rightPanelOpen ? '收起右侧栏' : '展开右侧栏（侧边聊天 / 改动）'}">${ICONS.panelRight}</button>
     </div>
   `;
 }
@@ -3841,7 +3871,10 @@ function formatCompactNumber(n) {
   return String(num);
 }
 
-function renderStatusTabHtml(state) {
+function renderSidebarStatusDock(state) {
+  if (!els?.statusDock) return;
+  els.statusDock.classList.toggle('is-collapsed', statusDockCollapsed);
+
   const thread = getActiveThread(state);
   const project = thread
     ? state.projects.find((p) => p.id === thread.projectId) || getActiveProject(state)
@@ -3849,75 +3882,49 @@ function renderStatusTabHtml(state) {
   const telemetry = getThreadTelemetry(state);
   const activeApprovals = getActivePendingApprovals(state);
   const runningThreadsCount = state.threads.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length;
-
-  const cwdPath = thread?.cwd || project?.rootPath || '';
-  const modelSlug = thread ? (thread.model || 'default') : (state.draft.model || 'default');
-  const effortVal = thread ? (thread.reasoningEffort || '') : (state.draft.reasoningEffort || '');
-  const permVal = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
-  const permLabel = (PERMISSION_MODES.find((p) => p.value === permVal) || PERMISSION_MODES[0]).label;
-
-  // Subagents card
-  let subagentsBody = '';
-  if (telemetry.subagents.length === 0) {
-    subagentsBody = `
-      <div class="inspector-empty">
-        <span>当前会话暂无派生子代理</span>
-        <span class="inspector-empty-sub">当 Codex 调用多代理/子代理工具时，将在此实时显示状态与任务进度</span>
-      </div>
-    `;
-  } else {
-    subagentsBody = `
-      <div class="subagent-list">
-        ${telemetry.subagents.map((sa) => {
-          const st = String(sa.status || '').toLowerCase();
-          const isRunning = st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending';
-          const isFailed = st === 'failed' || st === 'error';
-          const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
-          const statusText = isRunning ? '运行中' : (isFailed ? '失败' : '已完成');
-          const hasId = Boolean(sa.agentThreadId);
-          return `
-            <button
-              type="button"
-              class="subagent-item ${hasId ? 'is-clickable' : ''}"
-              ${hasId ? `data-action="open-subagent" data-agent-thread-id="${escapeHtml(sa.agentThreadId)}" data-agent-label="${escapeHtml(sa.label)}" data-agent-model="${escapeHtml(sa.model || '')}" data-agent-status="${isRunning ? 'running' : isFailed ? 'failed' : 'completed'}"` : 'disabled'}
-              title="${hasId ? `点击查看子代理 ${escapeHtml(sa.label)} 的执行过程与输出` : escapeHtml(sa.label)}"
-            >
-              <div class="subagent-head">
-                <span class="cmd-status-dot ${dotCls}"></span>
-                <span class="subagent-name">${escapeHtml(sa.label)}</span>
-                <span class="badge ${isRunning ? 'badge-worktree' : isFailed ? 'badge-error' : 'badge-ok'}">${statusText}</span>
-                ${hasId ? ICONS.chevron : ''}
-              </div>
-              ${sa.model || sa.reasoningEffort
-                ? `<div class="subagent-meta">${escapeHtml([sa.model, sa.reasoningEffort].filter(Boolean).join(' · '))}</div>`
-                : ''}
-              ${sa.prompt
-                ? `<div class="subagent-prompt">${escapeHtml(sa.prompt)}</div>`
-                : ''}
-            </button>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  // Context & usage card
-  const cw = telemetry.usage.contextWindow;
-  const usedForCw = telemetry.usage.lastTotalTokens || telemetry.usage.totalTokens;
-  const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
-  const contextBarHtml = cw > 0
-    ? `
-      <div class="context-meter">
-        <div class="context-meter-row">
-          <span>上下文窗口</span>
-          <span class="mono-stat">${formatCompactNumber(usedForCw)} / ${formatCompactNumber(cw)} (${cwPct}%)</span>
-        </div>
-        <div class="context-meter-track">
-          <div class="context-meter-fill ${cwPct > 80 ? 'is-high' : ''}" style="width:${cwPct}%"></div>
-        </div>
-      </div>
-    `
+  const inspectedSubagentId = state.rightPanelOpen && state.rightPanelTab === 'subagent' && subagentInspector.open
+    ? subagentInspector.agentThreadId
     : '';
+
+  const sig = JSON.stringify({
+    collapsed: statusDockCollapsed,
+    sseStatus: state.sseStatus,
+    codex: state.codex
+      ? [
+          state.codex.available,
+          state.codex.mode,
+          state.codex.version,
+          state.codex.needsLogin,
+          state.codex.supportsApprovals,
+          state.codex.supportsSteer,
+          state.codex.binPath,
+        ]
+      : null,
+    project: project
+      ? [project.id, project.name, project.rootPath, project.isGitRepo, project.headBranch, project.defaultBranch]
+      : null,
+    thread: thread
+      ? [
+          thread.id,
+          thread.cwd,
+          thread.model,
+          thread.reasoningEffort,
+          thread.permissionMode,
+          thread.workspaceMode,
+          thread.worktreeBranch,
+          thread.providerThreadId,
+          thread.status,
+        ]
+      : null,
+    draft: [state.draft.model, state.draft.reasoningEffort, state.draft.permissionMode],
+    runningThreadsCount,
+    pendingApprovals: activeApprovals.length,
+    telemetry,
+    inspectedSubagentId,
+  });
+
+  if (sig === lastSig.statusDock) return;
+  lastSig.statusDock = sig;
 
   const sseLabel = state.sseStatus === 'connected'
     ? '实时连接正常'
@@ -3926,115 +3933,190 @@ function renderStatusTabHtml(state) {
     ? 'is-ok'
     : state.sseStatus === 'reconnecting' ? 'is-running' : '';
 
-  return `
-    <section class="inspector-section">
-      <div class="inspector-section-head">
-        <span class="inspector-section-title">${ICONS.agents}<span>子代理</span></span>
-        <span class="inspector-count">${telemetry.subagents.length}</span>
-      </div>
-      ${subagentsBody}
-    </section>
+  const rawVersion = String(state.codex?.version || '').trim().replace(/^codex(?:-cli)?\s+/i, '');
+  const engineLabel = !state.codex
+    ? '检测中...'
+    : !state.codex.available
+      ? 'Codex 未就绪'
+      : state.codex.needsLogin
+        ? 'Codex 未登录'
+        : `codex-cli ${rawVersion || 'ready'}`;
+  const shortMode = !state.codex?.available || state.codex.needsLogin
+    ? ''
+    : state.codex.mode === 'exec-fallback'
+      ? 'exec'
+      : (state.codex.mode || 'app-server');
+  const modeDesc = state.codex?.mode === 'app-server'
+    ? 'app-server (完整)'
+    : state.codex?.mode === 'exec-fallback' ? 'exec 兼容模式' : '未连接';
+  const capsDesc = state.codex?.available
+    ? `${state.codex.supportsApprovals ? '支持审批' : '无审批'} · ${state.codex.supportsSteer ? '支持插话' : '无插话'}`
+    : '';
+  const engineTooltip = [
+    `${sseLabel} · ${engineLabel}`,
+    `模式: ${modeDesc}`,
+    capsDesc,
+    state.codex?.binPath ? `路径: ${state.codex.binPath}` : '',
+  ].filter(Boolean).join('\n');
 
-    <section class="inspector-section">
-      <div class="inspector-section-head">
-        <span class="inspector-section-title">会话活动与用量</span>
-        ${activeApprovals.length > 0 ? `<span class="badge badge-warn">待审批 ${activeApprovals.length}</span>` : ''}
-      </div>
-      <div class="stat-grid">
-        <div class="stat-tile">
-          <span class="stat-label">回合</span>
-          <span class="stat-value">${telemetry.turnsCount}</span>
-        </div>
-        <div class="stat-tile">
-          <span class="stat-label">命令</span>
-          <span class="stat-value">${telemetry.commands.total}${telemetry.commands.running ? ` · ${telemetry.commands.running}中` : ''}</span>
-        </div>
-        <button type="button" class="stat-tile is-clickable" data-action="set-right-tab" data-tab="diff" ${thread ? '' : 'disabled'}>
-          <span class="stat-label">改动文件</span>
-          <span class="stat-value">${telemetry.filesChangedCount}</span>
-        </button>
-        <div class="stat-tile">
-          <span class="stat-label">后台任务</span>
-          <span class="stat-value">${runningThreadsCount}</span>
-        </div>
-      </div>
-      ${contextBarHtml}
-      <div class="kv-list">
-        <div class="kv-row">
-          <span class="kv-key">累计 Token</span>
-          <span class="kv-val mono-stat">${formatCompactNumber(telemetry.usage.totalTokens)}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">输入 / 输出</span>
-          <span class="kv-val mono-stat">${formatCompactNumber(telemetry.usage.inputTokens)} / ${formatCompactNumber(telemetry.usage.outputTokens)}</span>
-        </div>
-        ${telemetry.usage.cachedTokens > 0
-          ? `<div class="kv-row"><span class="kv-key">缓存命中</span><span class="kv-val mono-stat">${formatCompactNumber(telemetry.usage.cachedTokens)}</span></div>`
-          : ''}
-      </div>
-    </section>
+  const runningSubagentCount = telemetry.subagents.filter((sa) => {
+    const st = String(sa.status || '').toLowerCase();
+    return st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending';
+  }).length;
+  const totalTokens = telemetry.usage.totalTokens;
 
-    <section class="inspector-section">
-      <div class="inspector-section-head">
-        <span class="inspector-section-title">工作区与配置</span>
-      </div>
-      <div class="kv-list">
-        <div class="kv-row">
-          <span class="kv-key">项目</span>
-          <span class="kv-val">${escapeHtml(project?.name || '未选择')}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">目录</span>
-          <span class="kv-val mono-stat is-ellipsis" title="${escapeHtml(cwdPath)}">${escapeHtml(cwdPath || '-')}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Git / 隔离</span>
-          <span class="kv-val">${thread?.workspaceMode === 'worktree' && thread?.worktreeBranch
-            ? escapeHtml(thread.worktreeBranch)
-            : project?.isGitRepo
-              ? escapeHtml(project.headBranch || project.defaultBranch || 'Git')
-              : '非 Git 目录'}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">模型</span>
-          <span class="kv-val is-ellipsis" title="${escapeHtml(modelSlug)}">${escapeHtml(modelSlug)}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">推理 / 权限</span>
-          <span class="kv-val">${escapeHtml(effortVal || '默认')} · ${escapeHtml(permLabel)}</span>
-        </div>
-      </div>
-      <div class="inspector-actions">
-        ${cwdPath ? `<button type="button" class="btn btn-xs" data-action="copy-cwd" data-path="${escapeHtml(cwdPath)}">${ICONS.copy}<span>复制路径</span></button>` : ''}
-        ${thread?.providerThreadId ? `<button type="button" class="btn btn-xs" data-action="copy-resume">${ICONS.terminal}<span>codex resume</span></button>` : ''}
-        ${thread && telemetry.turnsCount > 0 ? `<button type="button" class="btn btn-xs" data-action="copy-summary">${ICONS.copy}<span>复制摘要</span></button>` : ''}
-      </div>
-    </section>
+  const headerHtml = `
+    <div class="status-dock-header">
+      <button
+        type="button"
+        class="status-dock-toggle"
+        data-action="toggle-status-dock"
+        aria-expanded="${statusDockCollapsed ? 'false' : 'true'}"
+        title="${escapeHtml(engineTooltip)}"
+      >
+        <span class="status-dock-head-left">
+          <span class="cmd-status-dot ${sseDotCls}"></span>
+          <span class="status-dock-engine">${escapeHtml(engineLabel)}</span>
+          ${shortMode ? `<span class="status-dock-mode">${escapeHtml(shortMode)}</span>` : ''}
+        </span>
+        <span class="status-dock-head-right">
+          ${telemetry.subagents.length > 0
+            ? `<span class="status-dock-pill ${runningSubagentCount > 0 ? 'is-running' : ''}" title="${runningSubagentCount > 0 ? `子代理 ${runningSubagentCount} 运行中 / 共 ${telemetry.subagents.length}` : `子代理 ${telemetry.subagents.length}`}">${ICONS.agents}<span>${telemetry.subagents.length}</span></span>`
+            : ''}
+          ${totalTokens > 0
+            ? `<span class="status-dock-pill is-token" title="累计 Token ${totalTokens}">${formatCompactNumber(totalTokens)}</span>`
+            : ''}
+          <span class="status-dock-chevron">${ICONS.chevronDown}</span>
+        </span>
+      </button>
+      <button type="button" class="mini-icon-btn status-dock-refresh" data-action="refresh-bootstrap" title="重新检测状态">${ICONS.refresh}</button>
+    </div>
+  `;
 
-    <section class="inspector-section">
-      <div class="inspector-section-head">
-        <span class="inspector-section-title">运行引擎</span>
-        <button type="button" class="mini-icon-btn" data-action="refresh-bootstrap" title="刷新状态">${ICONS.refresh}</button>
+  if (statusDockCollapsed) {
+    els.statusDock.innerHTML = headerHtml;
+    return;
+  }
+
+  // Subagents block
+  let subagentsHtml = '';
+  if (telemetry.subagents.length === 0) {
+    subagentsHtml = `
+      <div class="dock-subagent-empty">
+        <span class="dock-label">${ICONS.agents}<span>子代理</span></span>
+        <span class="dock-count">0</span>
       </div>
-      <div class="kv-list">
-        <div class="kv-row">
-          <span class="kv-key">状态</span>
-          <span class="kv-val"><span class="inline-status"><span class="cmd-status-dot ${sseDotCls}"></span>${sseLabel}</span></span>
+    `;
+  } else {
+    subagentsHtml = `
+      <div class="dock-section-head">
+        <span class="dock-label">${ICONS.agents}<span>子代理</span></span>
+        <span class="dock-count ${runningSubagentCount > 0 ? 'is-running' : ''}">${runningSubagentCount > 0 ? `${runningSubagentCount}/${telemetry.subagents.length}` : telemetry.subagents.length}</span>
+      </div>
+      <div class="dock-subagent-list">
+        ${telemetry.subagents.map((sa) => {
+          const st = String(sa.status || '').toLowerCase();
+          const isRunning = st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending';
+          const isFailed = st === 'failed' || st === 'error';
+          const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
+          const statusCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
+          const statusText = isRunning ? '运行中' : (isFailed ? '失败' : '完成');
+          const hasId = Boolean(sa.agentThreadId);
+          const isActiveInspect = hasId && inspectedSubagentId === sa.agentThreadId;
+          const rowTip = [
+            sa.label,
+            [sa.model, sa.reasoningEffort].filter(Boolean).join(' · '),
+            sa.prompt || '',
+            hasId ? '点击在右侧栏查看详情' : '',
+          ].filter(Boolean).join('\n');
+          return `
+            <button
+              type="button"
+              class="dock-subagent-row ${hasId ? 'is-clickable' : ''} ${isActiveInspect ? 'is-active' : ''}"
+              ${hasId ? `data-action="open-subagent" data-agent-thread-id="${escapeHtml(sa.agentThreadId)}" data-agent-label="${escapeHtml(sa.label)}" data-agent-model="${escapeHtml(sa.model || '')}" data-agent-status="${isRunning ? 'running' : isFailed ? 'failed' : 'completed'}"` : 'disabled'}
+              title="${escapeHtml(rowTip)}"
+            >
+              <span class="cmd-status-dot ${dotCls}"></span>
+              <span class="dock-subagent-name">${escapeHtml(sa.label)}</span>
+              <span class="dock-subagent-status ${statusCls}">${statusText}</span>
+              ${hasId ? ICONS.chevron : ''}
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  // Activity & Usage block
+  const cw = telemetry.usage.contextWindow;
+  const usedForCw = telemetry.usage.lastTotalTokens || totalTokens;
+  const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
+  const contextHtml = cw > 0
+    ? `
+      <div class="dock-context" title="上下文窗口 ${formatCompactNumber(usedForCw)} / ${formatCompactNumber(cw)} (${cwPct}%)">
+        <div class="context-meter-track">
+          <div class="context-meter-fill ${cwPct > 80 ? 'is-high' : ''}" style="width:${cwPct}%"></div>
         </div>
-        <div class="kv-row">
-          <span class="kv-key">Codex CLI</span>
-          <span class="kv-val mono-stat">${escapeHtml(state.codex?.version || (state.codex?.available ? '已就绪' : '未就绪'))}</span>
+        <span class="dock-context-pct mono-stat">${cwPct}%</span>
+      </div>
+    `
+    : '';
+  const cachedPart = telemetry.usage.cachedTokens > 0
+    ? ` · 缓 ${formatCompactNumber(telemetry.usage.cachedTokens)}`
+    : '';
+  const cmdTip = `命令共 ${telemetry.commands.total} 条（运行中 ${telemetry.commands.running} / 成功 ${telemetry.commands.ok} / 失败 ${telemetry.commands.failed}）`;
+
+  // Workspace & Quick Actions block
+  const cwdPath = thread?.cwd || project?.rootPath || '';
+  const wsDisplay = cwdPath || project?.name || '未选择项目';
+  const isWorktree = Boolean(thread?.workspaceMode === 'worktree' && thread?.worktreeBranch);
+  const gitBranchLabel = isWorktree
+    ? thread.worktreeBranch
+    : project?.isGitRepo
+      ? (project.headBranch || project.defaultBranch || 'Git')
+      : '';
+  const modelSlug = thread ? (thread.model || 'default') : (state.draft.model || 'default');
+  const effortVal = thread ? (thread.reasoningEffort || '') : (state.draft.reasoningEffort || '');
+  const permVal = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
+  const permShort = (PERMISSION_MODES.find((p) => p.value === permVal) || PERMISSION_MODES[0]).shortLabel;
+  const configSummary = `${modelSlug} · ${effortVal || '默认'} · ${permShort}`;
+
+  const actionButtons = [
+    cwdPath ? `<button type="button" class="dock-action-btn" data-action="copy-cwd" data-path="${escapeHtml(cwdPath)}" title="复制工作目录路径">${ICONS.copy}<span>复制路径</span></button>` : '',
+    thread?.providerThreadId ? `<button type="button" class="dock-action-btn" data-action="copy-resume" title="复制终端恢复命令">${ICONS.terminal}<span>resume</span></button>` : '',
+    thread && telemetry.turnsCount > 0 ? `<button type="button" class="dock-action-btn" data-action="copy-summary" title="复制当前对话摘要">${ICONS.copy}<span>摘要</span></button>` : '',
+  ].filter(Boolean).join('');
+
+  els.statusDock.innerHTML = `
+    ${headerHtml}
+    <div class="status-dock-body">
+      <div class="dock-section dock-subagents">${subagentsHtml}</div>
+
+      <div class="dock-section dock-activity">
+        <div class="dock-metrics">
+          <span class="dock-metric">回合 <strong>${telemetry.turnsCount}</strong></span>
+          <span class="dock-metric ${telemetry.commands.running > 0 ? 'is-running' : ''}" title="${escapeHtml(cmdTip)}">命令 <strong>${telemetry.commands.total}</strong>${telemetry.commands.running > 0 ? '<span class="cmd-status-dot is-running"></span>' : ''}</span>
+          <button type="button" class="dock-metric is-clickable" data-action="set-right-tab" data-tab="diff" ${thread ? '' : 'disabled'} title="查看改动 Diff">改动 <strong>${telemetry.filesChangedCount}</strong></button>
+          ${activeApprovals.length > 0
+            ? `<span class="dock-metric is-warn">审批 <strong>${activeApprovals.length}</strong></span>`
+            : `<span class="dock-metric ${runningThreadsCount > 0 ? 'is-running' : ''}">后台 <strong>${runningThreadsCount}</strong></span>`}
         </div>
-        <div class="kv-row">
-          <span class="kv-key">驱动模式</span>
-          <span class="kv-val">${state.codex?.mode === 'app-server' ? 'app-server (完整)' : state.codex?.mode === 'exec-fallback' ? 'exec 兼容模式' : '-'}</span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">审批 / 纠偏</span>
-          <span class="kv-val">${state.codex?.supportsApprovals ? '支持审批' : '无审批'} · ${state.codex?.supportsSteer ? '支持插话' : '无插话'}</span>
+        ${contextHtml}
+        <div class="dock-tokens">
+          <span class="dock-tokens-total mono-stat">Token <strong>${formatCompactNumber(totalTokens)}</strong></span>
+          <span class="dock-tokens-split mono-stat" title="输入 ${telemetry.usage.inputTokens} / 输出 ${telemetry.usage.outputTokens}${telemetry.usage.cachedTokens > 0 ? ` / 缓存 ${telemetry.usage.cachedTokens}` : ''}">入 ${formatCompactNumber(telemetry.usage.inputTokens)} / 出 ${formatCompactNumber(telemetry.usage.outputTokens)}${cachedPart}</span>
         </div>
       </div>
-    </section>
+
+      <div class="dock-section dock-workspace">
+        <div class="dock-ws-row">
+          <span class="dock-cwd mono-stat" title="${escapeHtml(cwdPath || project?.name || '')}">${escapeHtml(wsDisplay)}</span>
+          ${gitBranchLabel ? `<span class="dock-git-chip ${isWorktree ? 'is-worktree' : ''}" title="${escapeHtml(gitBranchLabel)}">${escapeHtml(gitBranchLabel)}</span>` : ''}
+        </div>
+        <div class="dock-ws-meta" title="${escapeHtml(configSummary)}">${escapeHtml(configSummary)}</div>
+        ${actionButtons ? `<div class="dock-actions">${actionButtons}</div>` : ''}
+      </div>
+    </div>
   `;
 }
 
@@ -4119,13 +4201,6 @@ function renderSubagentDetailHtml(state) {
 
   return `
     <div class="subagent-detail-view">
-      <div class="subagent-detail-bar">
-        <button type="button" class="btn btn-ghost btn-xs" data-action="close-subagent-detail">← 返回状态</button>
-        <div class="subagent-detail-bar-actions">
-          <button type="button" class="mini-icon-btn" data-action="copy-subagent-id" data-agent-thread-id="${escapeHtml(ins.agentThreadId)}" title="复制子代理 ID / codex resume">${ICONS.copy}</button>
-          <button type="button" class="mini-icon-btn" data-action="refresh-subagent" ${ins.loading ? 'disabled' : ''} title="刷新子代理详情">${ICONS.refresh}</button>
-        </div>
-      </div>
       <div class="subagent-detail-header">
         <div class="subagent-detail-title">${escapeHtml(title)}${escapeHtml(nickname)}</div>
         <div class="subagent-detail-meta">
@@ -4144,10 +4219,7 @@ function renderDiffDrawer(state) {
   const shouldShow = Boolean(state.rightPanelOpen);
   els.diffDrawer.classList.toggle('hidden', !shouldShow);
   els.rightResizer?.classList.toggle('hidden', !shouldShow || state.layoutMode === 'narrow');
-  els.diffDrawer.classList.toggle(
-    'is-diff-wide',
-    state.rightPanelTab === 'diff' || state.rightPanelTab === 'side' || (state.rightPanelTab === 'status' && subagentInspector.open)
-  );
+  els.diffDrawer.classList.toggle('is-diff-wide', shouldShow);
   applyRightPanelWidth(state);
   applyLeftSidebarWidth(state);
 
@@ -4158,9 +4230,9 @@ function renderDiffDrawer(state) {
 
   const activeTab = state.rightPanelTab === 'diff'
     ? 'diff'
-    : state.rightPanelTab === 'side'
-      ? 'side'
-      : 'status';
+    : state.rightPanelTab === 'subagent' && subagentInspector.open
+      ? 'subagent'
+      : 'side';
   const telemetry = getThreadTelemetry(state);
   const sideChat = getActiveSideChat(state);
   const sideTurnsSig = activeTab === 'side'
@@ -4172,15 +4244,13 @@ function renderDiffDrawer(state) {
     : '';
   const sig = JSON.stringify({
     activeTab,
-    sseStatus: state.sseStatus,
-    codex: state.codex ? [state.codex.available, state.codex.version, state.codex.mode, state.codex.supportsApprovals, state.codex.supportsSteer] : null,
     projectId: state.activeProjectId,
-    thread: thread ? [thread.id, thread.model, thread.reasoningEffort, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status] : null,
-    draft: state.draft,
-    runningCount: state.threads.filter((t) => t.status === 'running' || t.status === 'waiting_approval').length,
-    pendingApprovals: getActivePendingApprovals(state).length,
-    telemetry,
-    subagentInspector: activeTab === 'status' ? [subagentInspector.open, subagentInspector.agentThreadId, subagentInspector.version] : null,
+    threadId: thread?.id || null,
+    providerThreadId: thread?.providerThreadId || null,
+    filesChangedCount: telemetry.filesChangedCount,
+    subagentInspector: activeTab === 'subagent'
+      ? [subagentInspector.open, subagentInspector.agentThreadId, subagentInspector.version, prevRightPanelTab]
+      : null,
     sideStatus: sideChat.status,
     sideCount: sideChat.turns.length,
     sideForked: Boolean(sideChat.forkedFromProviderThreadId),
@@ -4237,29 +4307,46 @@ function renderDiffDrawer(state) {
     </div>
   `;
 
+  const headerHtml = activeTab === 'subagent'
+    ? `
+      <div class="diff-drawer-header">
+        <div class="subagent-drawer-head">
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-subagent-detail">← ${prevRightPanelTab === 'diff' ? '改动' : '侧边聊天'}</button>
+          <span class="subagent-drawer-label">子代理详情</span>
+        </div>
+        <div class="diff-drawer-actions">
+          <button type="button" class="mini-icon-btn" data-action="copy-subagent-id" data-agent-thread-id="${escapeHtml(subagentInspector.agentThreadId)}" title="复制子代理 ID / codex resume">${ICONS.copy}</button>
+          <button type="button" class="mini-icon-btn" data-action="refresh-subagent" ${subagentInspector.loading ? 'disabled' : ''} title="刷新子代理详情">${ICONS.refresh}</button>
+          <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="diff-drawer-header">
+        <div class="panel-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideChat.turns.length ? ` (${sideChat.turns.length})` : ''}</button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
+        </div>
+        <div class="diff-drawer-actions">
+          ${activeTab === 'side' && sideChat.turns.length > 0
+            ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置侧边聊天上下文">${ICONS.refresh}</button>`
+            : ''}
+          ${activeTab === 'diff' && thread
+            ? `<button type="button" class="mini-icon-btn" data-action="refresh-diff" ${state.diff.loading ? 'disabled' : ''} title="刷新 Diff">${ICONS.refresh}</button>`
+            : ''}
+          <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
+        </div>
+      </div>
+    `;
+
   els.diffDrawer.innerHTML = `
-    <div class="diff-drawer-header">
-      <div class="panel-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected="${activeTab === 'status' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'status' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="status">状态</button>
-        <button type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideChat.turns.length ? ` (${sideChat.turns.length})` : ''}</button>
-        <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
-      </div>
-      <div class="diff-drawer-actions">
-        ${activeTab === 'side' && sideChat.turns.length > 0
-          ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置侧边聊天上下文">${ICONS.refresh}</button>`
-          : ''}
-        ${activeTab === 'diff' && thread
-          ? `<button type="button" class="mini-icon-btn" data-action="refresh-diff" ${state.diff.loading ? 'disabled' : ''} title="刷新 Diff">${ICONS.refresh}</button>`
-          : ''}
-        <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
-      </div>
-    </div>
+    ${headerHtml}
     <div class="diff-drawer-body ${activeTab === 'side' ? 'is-side-chat-body' : ''}">
       ${activeTab === 'diff'
         ? renderDiffDrawerHtml({ thread, diffState: state.diff })
-        : activeTab === 'side'
-          ? sideBodyHtml
-          : (subagentInspector.open ? renderSubagentDetailHtml(state) : renderStatusTabHtml(state))}
+        : activeTab === 'subagent'
+          ? renderSubagentDetailHtml(state)
+          : sideBodyHtml}
     </div>
   `;
 }
@@ -4970,12 +5057,26 @@ function bindGlobalEvents() {
         state.sidebarOpen = false;
         store.notify(true);
         break;
+      case 'toggle-status-dock':
+        statusDockCollapsed = !statusDockCollapsed;
+        saveStatusDockCollapsed(statusDockCollapsed);
+        lastSig.statusDock = '';
+        renderSidebarStatusDock(state);
+        break;
       case 'toggle-right-panel':
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = !state.rightPanelOpen;
+        if (state.rightPanelOpen && state.rightPanelTab === 'subagent' && !subagentInspector.open) {
+          state.rightPanelTab = 'side';
+        }
+        if (!state.rightPanelOpen) {
+          resetSubagentInspector();
+        }
         store.notify(true);
         if (state.rightPanelOpen && state.rightPanelTab === 'diff' && state.activeThreadId) {
           refreshThreadDiff(state.activeThreadId);
+        } else if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+          void loadSideChat(state.activeThreadId);
         }
         break;
       case 'open-diff-tab':
@@ -4983,6 +5084,7 @@ function bindGlobalEvents() {
         if (state.rightPanelOpen && state.rightPanelTab === 'diff') {
           state.rightPanelOpen = false;
         } else {
+          resetSubagentInspector();
           state.rightPanelOpen = true;
           state.rightPanelTab = 'diff';
         }
@@ -5046,7 +5148,8 @@ function bindGlobalEvents() {
       }
       case 'set-right-tab': {
         const rawTab = actionEl.getAttribute('data-tab');
-        const tab = rawTab === 'diff' ? 'diff' : rawTab === 'side' ? 'side' : 'status';
+        const tab = rawTab === 'diff' ? 'diff' : 'side';
+        resetSubagentInspector();
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = true;
         state.rightPanelTab = tab;
@@ -5377,6 +5480,7 @@ function bindGlobalEvents() {
         store.notify(true);
         break;
       case 'toggle-diff':
+        resetSubagentInspector();
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = !state.rightPanelOpen;
         state.rightPanelTab = 'diff';
@@ -5386,6 +5490,7 @@ function bindGlobalEvents() {
         }
         break;
       case 'close-diff':
+        resetSubagentInspector();
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = false;
         store.notify(true);
@@ -5746,12 +5851,10 @@ async function init() {
     if (typeof refreshSnapshot.rightPanelUserToggled === 'boolean') {
       state.rightPanelUserToggled = refreshSnapshot.rightPanelUserToggled;
     }
-    if (
-      refreshSnapshot.rightPanelTab === 'status'
-      || refreshSnapshot.rightPanelTab === 'side'
-      || refreshSnapshot.rightPanelTab === 'diff'
-    ) {
+    if (refreshSnapshot.rightPanelTab === 'side' || refreshSnapshot.rightPanelTab === 'diff') {
       state.rightPanelTab = refreshSnapshot.rightPanelTab;
+    } else if (refreshSnapshot.rightPanelTab === 'status') {
+      state.rightPanelTab = 'side';
     }
   }
 
