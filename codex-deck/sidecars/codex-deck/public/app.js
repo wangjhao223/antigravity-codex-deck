@@ -2263,7 +2263,11 @@ async function handleToggleCliFeature(name, currentEnabled) {
     if (res?.cliSettings) {
       store.applyCliSettings(res.cliSettings);
     }
-    showToast(`${name} 已${nextEnabled ? '开启' : '关闭'}`, 'success');
+    if (res?.applied === false) {
+      showToast(`${name} 当前被 Codex CLI 锁定或阶段受限，未能切换`, 'warning');
+    } else {
+      showToast(`${name} 已${(res?.actualEnabled ?? nextEnabled) ? '开启' : '关闭'}`, 'success');
+    }
   } catch (err) {
     cliSettingsModal.error = err?.message || `切换 ${name} 失败`;
     showToast(cliSettingsModal.error, 'error');
@@ -5070,6 +5074,7 @@ function renderCliFeatureRowsHtml(state) {
   return list.map((feat) => {
     const busy = cliSettingsModal.busyFeatures.has(feat.name);
     const enabled = Boolean(feat.enabled);
+    const isRemoved = feat.stage === 'removed';
     const title = feat.displayName || feat.name;
     const stageLabel = feat.stage || 'feature';
     return `
@@ -5092,7 +5097,8 @@ function renderCliFeatureRowsHtml(state) {
           data-action="toggle-cli-feature"
           data-feature-name="${escapeHtml(feat.name)}"
           data-feature-enabled="${enabled ? '1' : '0'}"
-          ${busy ? 'disabled' : ''}
+          ${isRemoved ? 'title="该特性已被 Codex CLI 移除，无法切换"' : ''}
+          ${busy || isRemoved ? 'disabled' : ''}
         >
           <span class="cli-switch-thumb"></span>
         </button>
@@ -5407,7 +5413,7 @@ function renderModalLayer(state) {
             <button type="button" class="btn btn-ghost btn-icon" data-action="close-modal" title="关闭">${ICONS.close}</button>
           </div>
         </div>
-        <div class="cli-settings-note">实时读取自 Codex CLI（config/read &amp; experimentalFeature/list），不会修改你的自定义模型配置。</div>
+        <div class="cli-settings-note">实时读取自 Codex CLI（特性开关仅写入 [features]，绝不改动你的自定义模型配置）。</div>
         ${cliSettingsModal.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(cliSettingsModal.error)}</div>` : ''}
         <div class="cli-settings-body">
           <section class="cli-settings-section">

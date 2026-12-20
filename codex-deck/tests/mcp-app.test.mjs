@@ -186,3 +186,80 @@ test('MCP App supports GET /api/mcp-ui/bundle live disk reload and POST /api/sys
     rmSync(publicDir, { recursive: true, force: true });
   }
 });
+
+test('MCP App concurrent codex_deck_api calls await in-flight POST /api/system/restart instead of spawning embeddedSidecar', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-race-data-'));
+  const publicDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-race-pub-'));
+  writeFileSync(join(publicDir, 'index.html'), '<html></html>');
+  const runtimePath = join(dataDir, 'runtime.json');
+  const tokenOld = 'race-token-old';
+  const tokenNew = 'race-token-new';
+  const bus = createEventBus({ keepaliveMs: 0 });
+  const srvOld = await startHttpServer({
+    orchestrator: {
+      async bootstrap() {
+        return { source: 'old-external', codex: { available: true, mode: 'app-server' }, models: [], projects: [], threads: [], pendingApprovals: [] };
+      },
+      async restartProvider() {
+        // Simulate external sidecar restart window where runtime.json is unlinked before the new sidecar boots.
+        rmSync(runtimePath, { force: true });
+        await new Promise((r) => setTimeout(r, 120));
+        writeFileSync(
+          runtimePath,
+          JSON.stringify({ port: srvNew.port, token: tokenNew, origin: srvNew.origin, pid: process.pid + 1, startedAt: Date.now() })
+        );
+        return { ok: true, mode: 'provider-restart' };
+      },
+    },
+    bus,
+    publicDir,
+    port: 0,
+    token: tokenOld,
+  });
+  const srvNew = await startHttpServer({
+    orchestrator: {
+      async bootstrap() {
+        return { source: 'new-external', codex: { available: true, mode: 'app-server' }, models: [], projects: [], threads: [], pendingApprovals: [] };
+      },
+    },
+    bus,
+    publicDir,
+    port: 0,
+    token: tokenNew,
+  });
+
+  const handler = createMcpAppHandler({ dataDir, publicDir, retryDelayMs: 30, maxReconnectWaitMs: 600 });
+  try {
+    writeFileSync(
+      runtimePath,
+      JSON.stringify({ port: srvOld.port, token: tokenOld, origin: srvOld.origin, pid: process.pid, startedAt: Date.now() })
+    );
+
+    const restartPromise = handler.handleRequest({
+      method: 'tools/call',
+      params: { name: 'codex_deck_api', arguments: { method: 'POST', path: '/api/system/restart' } },
+    });
+    // Kick off a concurrent API request while runtime.json is missing mid-restart.
+    await new Promise((r) => setTimeout(r, 30));
+    const concurrentBootPromise = handler.handleRequest({
+      method: 'tools/call',
+      params: { name: 'codex_deck_api', arguments: { method: 'GET', path: '/api/bootstrap' } },
+    });
+
+    const [restartRes, bootRes] = await Promise.all([restartPromise, concurrentBootPromise]);
+    assert.equal(restartRes.structuredContent.status, 200);
+    const restartBody = JSON.parse(restartRes.structuredContent.bodyText);
+    assert.equal(restartBody.ok, true);
+    assert.equal(restartBody.mode, 'provider-restart');
+
+    assert.equal(bootRes.structuredContent.status, 200);
+    const bootBody = JSON.parse(bootRes.structuredContent.bodyText);
+    assert.equal(bootBody.source, 'new-external', 'concurrent call must hit the restarted external sidecar, not an embeddedSidecar');
+  } finally {
+    await handler.shutdown();
+    await srvOld.close();
+    await srvNew.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(publicDir, { recursive: true, force: true });
+  }
+});

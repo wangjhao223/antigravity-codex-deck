@@ -260,10 +260,22 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       throw httpError(501, '当前驱动不支持动态切换实验特性', 'UNSUPPORTED');
     }
     const trimmed = name.trim();
-    await provider.setExperimentalFeature(trimmed, enabled);
+    const targetEnabled = Boolean(enabled);
+    await provider.setExperimentalFeature(trimmed, targetEnabled);
     const cliSettings = await getCliSettings();
+    const updatedFeat = (cliSettings.experimentalFeatures || []).find((f) => f.name === trimmed);
+    const actualEnabled = updatedFeat ? Boolean(updatedFeat.enabled) : targetEnabled;
+    const applied = updatedFeat ? (actualEnabled === targetEnabled) : true;
     bus.broadcast('cli_settings_updated', { cliSettings });
-    return { ok: true, name: trimmed, enabled, cliSettings };
+    return {
+      ok: true,
+      name: trimmed,
+      enabled: targetEnabled,
+      actualEnabled,
+      applied,
+      stage: updatedFeat?.stage || null,
+      cliSettings,
+    };
   }
 
   async function getThreadGoal(threadId) {

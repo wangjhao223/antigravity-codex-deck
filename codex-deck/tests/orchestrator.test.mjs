@@ -747,12 +747,16 @@ describe('sse & orchestrator', () => {
         return {
           config: { model: 'gpt-6.3-astra', serviceTier: 'default', features: { goals: goalsEnabled } },
           permissionProfiles: [{ id: 'default', description: 'Default', allowed: true }],
-          experimentalFeatures: [{ name: 'goals', stage: 'beta', enabled: goalsEnabled, displayName: 'Goals', description: null, announcement: null }],
+          experimentalFeatures: [
+            { name: 'goals', stage: 'beta', enabled: goalsEnabled, displayName: 'Goals', description: null, announcement: null },
+            { name: 'locked_flag', stage: 'removed', enabled: false, displayName: 'Locked', description: null, announcement: null },
+          ],
         };
       },
       async setExperimentalFeature(name, enabled) {
-        assert.equal(name, 'goals');
-        goalsEnabled = enabled;
+        if (name === 'goals') {
+          goalsEnabled = enabled;
+        }
         return { ok: true, name, enabled };
       },
       async ensureProviderThread() {
@@ -794,8 +798,19 @@ describe('sse & orchestrator', () => {
 
     const toggled = await orchestrator.setExperimentalFeature('goals', true);
     assert.equal(toggled.ok, true);
+    assert.equal(toggled.enabled, true);
+    assert.equal(toggled.actualEnabled, true);
+    assert.equal(toggled.applied, true);
+    assert.equal(toggled.stage, 'beta');
     assert.equal(toggled.cliSettings.experimentalFeatures[0].enabled, true);
     assert.ok(busEvents.some((e) => e.eventName === 'cli_settings_updated'));
+
+    const lockedToggle = await orchestrator.setExperimentalFeature('locked_flag', true);
+    assert.equal(lockedToggle.ok, true);
+    assert.equal(lockedToggle.enabled, true);
+    assert.equal(lockedToggle.actualEnabled, false);
+    assert.equal(lockedToggle.applied, false);
+    assert.equal(lockedToggle.stage, 'removed');
 
     const project = await orchestrator.addProject({ rootPath: projDir });
     const { thread } = await orchestrator.createThread({

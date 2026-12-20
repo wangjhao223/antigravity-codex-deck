@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { startSidecar } from '../sidecars/codex-deck/main.mjs';
@@ -318,32 +318,56 @@ export function buildSelfContainedAppHtml({ publicDir = PUBLIC_DIR } = {}) {
 /**
  * Create the MCP protocol handler for Codex Deck's left-sidebar global entrypoint.
  */
-export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env = process.env } = {}) {
+export function createMcpAppHandler({
+  dataDir = '',
+  publicDir = PUBLIC_DIR,
+  env = process.env,
+  retryDelayMs = 250,
+  maxReconnectWaitMs = 2500,
+} = {}) {
   const runtimeCandidates = getRuntimeCandidates({ dataDir, env });
   let embeddedSidecar = null;
   let embeddedBootPromise = null;
+  let restartPromise = null;
 
-  async function ensureBackendConnection() {
-    const discovered = readSidecarRuntime(runtimeCandidates);
-    if (discovered) {
-      return discovered;
+  function buildEmbeddedEnv(token) {
+    const nextEnv = {
+      ...env,
+      ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+      ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
+    };
+    if (dataDir) {
+      nextEnv.CODEX_DECK_DATA_DIR = dataDir;
+      const normalized = resolve(dataDir);
+      const parent = dirname(normalized);
+      if (basename(normalized) === 'codex-deck' && basename(parent) === 'plugin_data') {
+        nextEnv.ANTIGRAVITY_APP_DATA_DIR = dirname(parent);
+      }
     }
-    if (embeddedSidecar) {
-      return {
-        port: embeddedSidecar.port,
-        token: embeddedSidecar.token,
-        origin: embeddedSidecar.origin,
-      };
+    return nextEnv;
+  }
+
+  async function isSidecarHealthy(conn, timeoutMs = 1000) {
+    try {
+      const res = await fetch(`${conn.origin}/api/health`, {
+        method: 'GET',
+        headers: { 'x-sidecar-token': conn.token },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return false;
+      const json = await res.json().catch(() => null);
+      return Boolean(json?.ok);
+    } catch {
+      return false;
     }
+  }
+
+  function startEmbeddedSidecar() {
     if (!embeddedBootPromise) {
       const token = randomUUID();
       embeddedBootPromise = startSidecar({
         allowProcessRestart: false,
-        env: {
-          ...env,
-          ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
-          ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
-        },
+        env: buildEmbeddedEnv(token),
       })
         .then((rt) => {
           embeddedSidecar = { ...rt, token };
@@ -354,6 +378,42 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
         });
     }
     return embeddedBootPromise;
+  }
+
+  async function ensureBackendConnectionUnlocked() {
+    const discovered = readSidecarRuntime(runtimeCandidates);
+    if (discovered) {
+      if (embeddedSidecar) {
+        const isDifferent = discovered.port !== embeddedSidecar.port || discovered.token !== embeddedSidecar.token;
+        if (isDifferent) {
+          if (await isSidecarHealthy(discovered)) {
+            await closeEmbeddedSidecar();
+            return discovered;
+          }
+          return {
+            port: embeddedSidecar.port,
+            token: embeddedSidecar.token,
+            origin: embeddedSidecar.origin,
+          };
+        }
+      }
+      return discovered;
+    }
+    if (embeddedSidecar) {
+      return {
+        port: embeddedSidecar.port,
+        token: embeddedSidecar.token,
+        origin: embeddedSidecar.origin,
+      };
+    }
+    return startEmbeddedSidecar();
+  }
+
+  async function ensureBackendConnection() {
+    if (restartPromise) {
+      await restartPromise.catch(() => {});
+    }
+    return ensureBackendConnectionUnlocked();
   }
 
   async function closeEmbeddedSidecar() {
@@ -378,10 +438,10 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
     };
   }
 
-  async function handleSystemRestart() {
+  async function performSystemRestart() {
     if (embeddedSidecar) {
       await closeEmbeddedSidecar();
-      const nextConn = await ensureBackendConnection();
+      const nextConn = await ensureBackendConnectionUnlocked();
       return {
         content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-restarted)' }],
         structuredContent: {
@@ -399,7 +459,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
 
     const conn = readSidecarRuntime(runtimeCandidates);
     if (!conn) {
-      const nextConn = await ensureBackendConnection();
+      const nextConn = await ensureBackendConnectionUnlocked();
       return {
         content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-started)' }],
         structuredContent: {
@@ -489,16 +549,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
 
     // Fallback: supervisor did not bring external sidecar back within timeout.
     try {
-      const token = randomUUID();
-      const rt = await startSidecar({
-        allowProcessRestart: false,
-        env: {
-          ...env,
-          ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
-          ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
-        },
-      });
-      embeddedSidecar = { ...rt, token };
+      const fallbackConn = await startEmbeddedSidecar();
       return {
         content: [{ type: 'text', text: 'POST /api/system/restart -> 200 (embedded-fallback)' }],
         structuredContent: {
@@ -509,7 +560,7 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
             mode: 'embedded-fallback',
             oldPid,
             pid: process.pid,
-            origin: rt.origin,
+            origin: fallbackConn.origin,
           }),
         },
       };
@@ -525,6 +576,16 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
         },
       };
     }
+  }
+
+  function handleSystemRestart() {
+    if (restartPromise) {
+      return restartPromise;
+    }
+    restartPromise = performSystemRestart().finally(() => {
+      restartPromise = null;
+    });
+    return restartPromise;
   }
 
   async function proxySidecarApi({ method = 'GET', path = '', body } = {}) {
@@ -604,27 +665,75 @@ export function createMcpAppHandler({ dataDir = '', publicDir = PUBLIC_DIR, env 
     };
 
     try {
+      if (restartPromise) {
+        await restartPromise.catch(() => {});
+      }
       const conn = await ensureBackendConnection();
       try {
         return await doFetch(conn);
       } catch (firstErr) {
-        // Stale runtime.json? Retry once against embedded fallback or refreshed runtime.json.
-        const refreshed = readSidecarRuntime(runtimeCandidates);
-        if (refreshed && refreshed.port !== conn.port) {
-          return await doFetch(refreshed);
+        // If a restart started concurrently while our fetch failed, wait for it first.
+        if (restartPromise) {
+          await restartPromise.catch(() => {});
         }
+        // Poll runtime.json briefly during transient sidecar restarts before spawning embedded fallback.
+        const stepMs = Math.max(0, Number(retryDelayMs) || 0);
+        const waitMs = Math.max(0, Number(maxReconnectWaitMs) || 0);
+        const deadline = Date.now() + waitMs;
+        let lastConn = conn;
+        let sameDeadAttempts = 0;
+
+        while (true) {
+          const refreshed = readSidecarRuntime(runtimeCandidates);
+          if (refreshed) {
+            const isDifferent = refreshed.port !== lastConn.port || refreshed.token !== lastConn.token;
+            if (isDifferent) {
+              try {
+                const res = await doFetch(refreshed);
+                if (embeddedSidecar && (refreshed.port !== embeddedSidecar.port || refreshed.token !== embeddedSidecar.token)) {
+                  await closeEmbeddedSidecar();
+                }
+                return res;
+              } catch {
+                lastConn = refreshed;
+                sameDeadAttempts = 1;
+              }
+            } else {
+              sameDeadAttempts += 1;
+              if (sameDeadAttempts > 1) {
+                try {
+                  return await doFetch(refreshed);
+                } catch {
+                  // Still unreachable; bail out if not restarting.
+                }
+              }
+              if (sameDeadAttempts >= 2 && !restartPromise) {
+                break;
+              }
+            }
+          }
+
+          if (Date.now() >= deadline) {
+            break;
+          }
+          if (stepMs > 0) {
+            await new Promise((r) => setTimeout(r, Math.min(stepMs, Math.max(0, deadline - Date.now()))));
+          } else {
+            break;
+          }
+        }
+
+        if (restartPromise) {
+          await restartPromise.catch(() => {});
+          const postRestart = readSidecarRuntime(runtimeCandidates);
+          if (postRestart) {
+            return await doFetch(postRestart);
+          }
+        }
+
         if (!embeddedSidecar) {
-          const token = randomUUID();
-          const rt = await startSidecar({
-            allowProcessRestart: false,
-            env: {
-              ...env,
-              ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
-              ANTIGRAVITY_SIDECAR_UI_TOKEN: token,
-            },
-          });
-          embeddedSidecar = { ...rt, token };
-          return await doFetch({ port: rt.port, token, origin: rt.origin });
+          const fallbackConn = await startEmbeddedSidecar();
+          return await doFetch(fallbackConn);
         }
         throw firstErr;
       }

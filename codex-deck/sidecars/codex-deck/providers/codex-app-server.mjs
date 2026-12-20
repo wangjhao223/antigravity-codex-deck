@@ -1456,8 +1456,9 @@ export class CodexAppServerAdapter {
   }
 
   async setExperimentalFeature(name, enabled) {
-    if (typeof name !== 'string' || !name.trim()) {
-      const err = new Error('Feature name is required');
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    if (!trimmed || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(trimmed)) {
+      const err = new Error('Invalid feature name');
       err.statusCode = 400;
       err.code = 'INVALID_FEATURE_NAME';
       throw err;
@@ -1469,11 +1470,30 @@ export class CodexAppServerAdapter {
       throw err;
     }
     await this.ensureReady();
-    const trimmed = name.trim();
-    await this._sendRequest('experimentalFeature/enablement/set', {
-      enablement: { [trimmed]: enabled },
-    });
-    return { ok: true, name: trimmed, enabled };
+    const nextEnabled = Boolean(enabled);
+    try {
+      await this._sendRequest('config/value/write', {
+        keyPath: `features.${trimmed}`,
+        value: nextEnabled,
+        mergeStrategy: 'replace',
+      });
+      try {
+        await this._sendRequest('experimentalFeature/enablement/set', {
+          enablement: { [trimmed]: nextEnabled },
+        });
+      } catch {
+        // Non-fatal: config/value/write is the authoritative persistence path.
+      }
+      return { ok: true, name: trimmed, enabled: nextEnabled };
+    } catch (writeErr) {
+      try {
+        return await this._sendRequest('experimentalFeature/enablement/set', {
+          enablement: { [trimmed]: nextEnabled },
+        });
+      } catch {
+        throw writeErr;
+      }
+    }
   }
 
   async getThreadGoal({ providerThreadId, cwd = null } = {}) {

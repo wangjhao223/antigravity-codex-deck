@@ -1533,6 +1533,8 @@ test('codex-app-server: readCliSettings, setExperimentalFeature, serviceTier/app
             },
           });
         }
+      } else if (msg.method === 'config/value/write') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { status: 'ok' } });
       } else if (msg.method === 'experimentalFeature/enablement/set') {
         send({ jsonrpc: '2.0', id: msg.id, result: {} });
       } else if (msg.method === 'thread/start') {
@@ -1618,8 +1620,18 @@ test('codex-app-server: readCliSettings, setExperimentalFeature, serviceTier/app
     assert.equal(settings.experimentalFeatures.length, 2);
     assert.deepEqual(settings.experimentalFeatures.map((f) => f.name), ['goals', 'guardian']);
 
+    // Reject unsafe feature names so keyPath can only ever target features.<valid_name>
+    for (const badName of ['../model', 'foo bar', '', '   ', '.hidden', 'trailing.', 'a..b']) {
+      await assert.rejects(
+        () => provider.setExperimentalFeature(badName, true),
+        (err) => err?.code === 'INVALID_FEATURE_NAME' && err?.statusCode === 400
+      );
+    }
+
     const featRes = await provider.setExperimentalFeature('guardian', true);
     assert.deepEqual(featRes, { ok: true, name: 'guardian', enabled: true });
+    const featOffRes = await provider.setExperimentalFeature('goals', false);
+    assert.deepEqual(featOffRes, { ok: true, name: 'goals', enabled: false });
 
     // Goals on unloaded thread auto-resumes before calling thread/goal/set
     const setGoalRes = await provider.setThreadGoal({
@@ -1685,7 +1697,12 @@ test('codex-app-server: readCliSettings, setExperimentalFeature, serviceTier/app
     const turnStartCall = trace.find((c) => c.method === 'turn/start');
     const resumeCall = trace.find((c) => c.method === 'thread/resume' && c.params.threadId === 'pt_unloaded');
     const featCall = trace.find((c) => c.method === 'experimentalFeature/enablement/set');
+    const configWriteCalls = trace.filter((c) => c.method === 'config/value/write');
     assert.ok(resumeCall);
+    assert.deepEqual(configWriteCalls.map((c) => c.params), [
+      { keyPath: 'features.guardian', value: true, mergeStrategy: 'replace' },
+      { keyPath: 'features.goals', value: false, mergeStrategy: 'replace' },
+    ]);
     assert.deepEqual(featCall.params, { enablement: { guardian: true } });
     assert.equal(threadStartCall.params.serviceTier, 'priority');
     assert.equal(threadStartCall.params.approvalsReviewer, 'auto_review');
