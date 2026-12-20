@@ -861,6 +861,18 @@ const lastSig = {
 
 const renderedTurnsMeta = new Map(); // turnId -> signature
 const userInputDrafts = new Map(); // approvalId -> { answers: Record<string, { selected: string, custom: string }>, form: Record<string, any> }
+const LEFT_SIDEBAR_WIDTH_STORAGE_KEY = 'codex_deck_left_sidebar_width';
+const LEFT_SIDEBAR_MIN_WIDTH = 200;
+const LEFT_SIDEBAR_MAX_WIDTH = 520;
+let leftSidebarCustomWidth = (() => {
+  try {
+    const raw = Number(window.localStorage?.getItem(LEFT_SIDEBAR_WIDTH_STORAGE_KEY));
+    return Number.isFinite(raw) && raw >= LEFT_SIDEBAR_MIN_WIDTH ? Math.round(raw) : null;
+  } catch {
+    return null;
+  }
+})();
+
 const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'codex_deck_right_panel_width';
 let rightPanelCustomWidth = (() => {
   try {
@@ -875,6 +887,38 @@ function clampRightPanelWidth(widthPx) {
   const totalW = rootEl?.clientWidth || window.innerWidth || 1200;
   const maxW = Math.max(320, Math.min(Math.floor(totalW * 0.72), totalW - 320));
   return Math.max(260, Math.min(maxW, Math.round(widthPx)));
+}
+
+function getTargetRightPanelWidth(state) {
+  if (!state?.rightPanelOpen || state?.layoutMode === 'narrow') return 0;
+  if (rightPanelCustomWidth) {
+    return clampRightPanelWidth(rightPanelCustomWidth);
+  }
+  const isWideTab = state.rightPanelTab === 'diff'
+    || state.rightPanelTab === 'side'
+    || (state.rightPanelTab === 'status' && subagentInspector.open);
+  return isWideTab ? 400 : 296;
+}
+
+function clampLeftSidebarWidth(widthPx, state = store?.getState?.()) {
+  const totalW = rootEl?.clientWidth || window.innerWidth || 1200;
+  const rightW = getTargetRightPanelWidth(state);
+  const availableW = totalW - rightW - 320;
+  const maxW = Math.max(
+    LEFT_SIDEBAR_MIN_WIDTH,
+    Math.min(LEFT_SIDEBAR_MAX_WIDTH, Math.floor(totalW * 0.45), availableW),
+  );
+  return Math.max(LEFT_SIDEBAR_MIN_WIDTH, Math.min(maxW, Math.round(widthPx)));
+}
+
+function applyLeftSidebarWidth(state) {
+  if (!els?.sidebar) return;
+  if (state.layoutMode === 'narrow' || state.sidebarCollapsed || !leftSidebarCustomWidth) {
+    els.sidebar.style.width = '';
+    return;
+  }
+  const clamped = clampLeftSidebarWidth(leftSidebarCustomWidth, state);
+  els.sidebar.style.width = `${clamped}px`;
 }
 
 function applyRightPanelWidth(state) {
@@ -1396,6 +1440,7 @@ function mountShell() {
   rootEl.innerHTML = `
     <div id="sidebar-backdrop" class="drawer-backdrop hidden"></div>
     <aside id="sidebar-panel" class="sidebar" aria-label="项目与对话列表"></aside>
+    <div id="left-sidebar-resizer" class="left-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调节左侧栏宽度" title="拖拽调节左侧栏宽度（双击恢复默认）"></div>
     <main class="main-pane">
       <header id="topbar" class="topbar"></header>
       <div id="diagnostic-banner" class="diagnostic-banner hidden"></div>
@@ -1429,6 +1474,7 @@ function mountShell() {
   els = {
     sidebarBackdrop: document.getElementById('sidebar-backdrop'),
     sidebar: document.getElementById('sidebar-panel'),
+    leftResizer: document.getElementById('left-sidebar-resizer'),
     topbar: document.getElementById('topbar'),
     diagnostic: document.getElementById('diagnostic-banner'),
     chatScroll: document.getElementById('chat-scroll'),
@@ -1477,6 +1523,7 @@ function setupLayoutObserver() {
       store.notify();
     }
     applyRightPanelWidth(state);
+    applyLeftSidebarWidth(state);
   };
 
   applyWidth(rootEl.clientWidth || window.innerWidth);
@@ -2268,9 +2315,12 @@ function renderAll(state) {
 
 function renderSidebar(state) {
   const showBackdrop = state.layoutMode === 'narrow' && state.sidebarOpen;
+  const isCollapsed = state.layoutMode === 'wide' && state.sidebarCollapsed;
   els.sidebarBackdrop.classList.toggle('hidden', !showBackdrop);
   els.sidebar.classList.toggle('is-open', state.sidebarOpen);
-  els.sidebar.classList.toggle('is-collapsed', state.layoutMode === 'wide' && state.sidebarCollapsed);
+  els.sidebar.classList.toggle('is-collapsed', isCollapsed);
+  els.leftResizer?.classList.toggle('hidden', isCollapsed || state.layoutMode === 'narrow');
+  applyLeftSidebarWidth(state);
 
   // Preserve active rename input if user is currently typing a new title
   if (state.editingThreadId && els.sidebar.querySelector('.thread-rename-input')) {
@@ -3989,6 +4039,7 @@ function renderDiffDrawer(state) {
     state.rightPanelTab === 'diff' || state.rightPanelTab === 'side' || (state.rightPanelTab === 'status' && subagentInspector.open)
   );
   applyRightPanelWidth(state);
+  applyLeftSidebarWidth(state);
 
   if (!shouldShow) {
     lastSig.diff = 'hidden';
@@ -4451,6 +4502,78 @@ function bindGlobalEvents() {
     store.notify(true);
   });
 
+  // Drag-to-resize left sidebar
+  if (els.leftResizer) {
+    let dragging = false;
+    let activePointerId = null;
+
+    const finishDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      els.sidebar.classList.remove('is-resizing');
+      els.leftResizer.classList.remove('is-dragging');
+      document.body.classList.remove('is-col-resizing');
+      if (activePointerId !== null) {
+        try {
+          els.leftResizer.releasePointerCapture(activePointerId);
+        } catch {
+          // ignore
+        }
+        activePointerId = null;
+      }
+      if (leftSidebarCustomWidth) {
+        try {
+          window.localStorage?.setItem(LEFT_SIDEBAR_WIDTH_STORAGE_KEY, String(leftSidebarCustomWidth));
+        } catch {
+          // ignore storage blocks
+        }
+      }
+    };
+
+    els.leftResizer.addEventListener('pointerdown', (ev) => {
+      const state = store.getState();
+      if (ev.button !== 0 || state.layoutMode === 'narrow' || state.sidebarCollapsed) return;
+      ev.preventDefault();
+      dragging = true;
+      activePointerId = ev.pointerId;
+      els.sidebar.classList.add('is-resizing');
+      els.leftResizer.classList.add('is-dragging');
+      document.body.classList.add('is-col-resizing');
+      try {
+        els.leftResizer.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    els.leftResizer.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const state = store.getState();
+      if (state.layoutMode === 'narrow' || state.sidebarCollapsed) {
+        finishDrag();
+        return;
+      }
+      const rect = rootEl.getBoundingClientRect();
+      const nextWidth = clampLeftSidebarWidth(ev.clientX - rect.left, state);
+      leftSidebarCustomWidth = nextWidth;
+      els.sidebar.style.width = `${nextWidth}px`;
+    });
+
+    els.leftResizer.addEventListener('pointerup', finishDrag);
+    els.leftResizer.addEventListener('pointercancel', finishDrag);
+
+    els.leftResizer.addEventListener('dblclick', () => {
+      leftSidebarCustomWidth = null;
+      els.sidebar.style.width = '';
+      try {
+        window.localStorage?.removeItem(LEFT_SIDEBAR_WIDTH_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      showToast('已恢复左侧栏默认宽度');
+    });
+  }
+
   // Drag-to-resize right panel (Status / Side Chat / Diff)
   if (els.rightResizer) {
     let dragging = false;
@@ -4500,6 +4623,7 @@ function bindGlobalEvents() {
       const nextWidth = clampRightPanelWidth(rect.right - ev.clientX);
       rightPanelCustomWidth = nextWidth;
       els.diffDrawer.style.width = `${nextWidth}px`;
+      applyLeftSidebarWidth(store.getState());
     });
 
     els.rightResizer.addEventListener('pointerup', finishDrag);
@@ -4508,6 +4632,7 @@ function bindGlobalEvents() {
     els.rightResizer.addEventListener('dblclick', () => {
       rightPanelCustomWidth = null;
       els.diffDrawer.style.width = '';
+      applyLeftSidebarWidth(store.getState());
       try {
         window.localStorage?.removeItem(RIGHT_PANEL_WIDTH_STORAGE_KEY);
       } catch {

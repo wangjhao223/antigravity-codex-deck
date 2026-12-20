@@ -448,6 +448,42 @@ details[open] > summary .ui-icon-chevron {
   pointer-events: none;
 }
 
+.sidebar.is-resizing {
+  transition: none !important;
+}
+
+.left-sidebar-resizer {
+  width: 7px;
+  margin-left: -3px;
+  margin-right: -4px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 31;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.left-sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.14s ease;
+}
+
+.left-sidebar-resizer:hover::after,
+.left-sidebar-resizer.is-dragging::after {
+  background: var(--pri);
+}
+
+.sidebar.is-collapsed + .left-sidebar-resizer {
+  display: none;
+}
+
 .sidebar-header {
   display: flex;
   align-items: center;
@@ -466,6 +502,12 @@ details[open] > summary .ui-icon-chevron {
   font-size: var(--text-base);
   letter-spacing: -0.01em;
   min-width: 0;
+}
+
+.brand-title > span:not(.sse-dot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sse-dot {
@@ -489,12 +531,14 @@ details[open] > summary .ui-icon-chevron {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .sidebar-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 10px 8px;
 }
 
@@ -561,12 +605,17 @@ details[open] > summary .ui-icon-chevron {
   background: var(--fill);
   color: var(--muted);
   flex-shrink: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .project-actions {
   display: flex;
   align-items: center;
   gap: 1px;
+  flex-shrink: 0;
   opacity: 0;
   transition: opacity 0.12s ease;
 }
@@ -695,6 +744,9 @@ details[open] > summary .ui-icon-chevron {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: var(--text-2xs);
   color: var(--muted);
 }
@@ -706,6 +758,7 @@ details[open] > summary .ui-icon-chevron {
   border-radius: 4px;
   background: color-mix(in srgb, var(--pri) 12%, transparent);
   color: var(--pri);
+  min-width: 0;
   max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -762,9 +815,14 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .sidebar-footer-info {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-footer .mini-icon-btn {
+  flex-shrink: 0;
 }
 
 .drawer-backdrop {
@@ -1169,6 +1227,8 @@ details[open] > summary .ui-icon-chevron {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 0 5px;
   height: 17px;
   border-radius: 4px;
@@ -2920,9 +2980,17 @@ body.is-col-resizing {
 /* Dedicated Archived Threads Modal */
 .archive-open-btn {
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   justify-content: flex-start;
   gap: 7px;
   color: var(--muted);
+}
+
+.archive-open-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .archive-toolbar {
@@ -3682,6 +3750,10 @@ body.is-col-resizing {
 
 .app-shell[data-layout="narrow"] .sidebar.is-open {
   transform: translateX(0);
+}
+
+.app-shell[data-layout="narrow"] .left-sidebar-resizer {
+  display: none !important;
 }
 
 .app-shell[data-layout="narrow"] .diff-drawer {
