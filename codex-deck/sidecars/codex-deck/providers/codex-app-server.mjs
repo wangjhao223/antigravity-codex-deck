@@ -1225,6 +1225,96 @@ export class CodexAppServerAdapter {
     return { ok: true };
   }
 
+  async _resolveProviderTurnIds(providerThreadId) {
+    const res = await this._sendRequest('thread/read', {
+      threadId: providerThreadId,
+      includeTurns: true,
+    });
+    const rawTurns = Array.isArray(res?.thread?.turns) ? res.thread.turns : [];
+    return rawTurns
+      .map((t) => (t && typeof t.id === 'string' ? t.id : ''))
+      .filter(Boolean);
+  }
+
+  async revertThread({ thread, beforeTurnId = null, turnIndex = null }) {
+    await this.ensureReady();
+    const providerThreadId = thread?.providerThreadId;
+    if (!providerThreadId) {
+      const err = new Error('当前对话尚未启动 Codex 会话，无法回退');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!this._loadedThreads.has(providerThreadId)) {
+      await this._sendRequest('thread/resume', {
+        threadId: providerThreadId,
+        cwd: thread.cwd || null,
+        excludeTurns: true,
+      });
+      this._loadedThreads.add(providerThreadId);
+    }
+
+    let resolvedBeforeTurnId = typeof beforeTurnId === 'string' && beforeTurnId.trim() ? beforeTurnId.trim() : null;
+    if (!resolvedBeforeTurnId && typeof turnIndex === 'number' && turnIndex >= 0) {
+      const remoteTurnIds = await this._resolveProviderTurnIds(providerThreadId);
+      resolvedBeforeTurnId = remoteTurnIds[turnIndex] || null;
+    }
+    if (!resolvedBeforeTurnId) {
+      const err = new Error('无法定位要回退的 Codex 轮次 ID');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    await this._sendRequest('thread/revert', {
+      threadId: providerThreadId,
+      beforeTurnId: resolvedBeforeTurnId,
+    });
+    return {
+      ok: true,
+      providerThreadId,
+      beforeTurnId: resolvedBeforeTurnId,
+    };
+  }
+
+  async forkThread({ thread, lastTurnId = null, turnIndex = null }) {
+    await this.ensureReady();
+    const providerThreadId = thread?.providerThreadId;
+    if (!providerThreadId) {
+      const err = new Error('当前对话尚未启动 Codex 会话，无法创建分支');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let resolvedLastTurnId = typeof lastTurnId === 'string' && lastTurnId.trim() ? lastTurnId.trim() : null;
+    if (!resolvedLastTurnId && typeof turnIndex === 'number' && turnIndex >= 0) {
+      const remoteTurnIds = await this._resolveProviderTurnIds(providerThreadId);
+      resolvedLastTurnId = remoteTurnIds[turnIndex] || null;
+    }
+
+    const { sandboxMode, approvalPolicy } = mapPermissionMode(thread.permissionMode);
+    const model = thread.model && thread.model !== 'default' ? thread.model : null;
+    const forkParams = {
+      threadId: providerThreadId,
+      ephemeral: false,
+      excludeTurns: true,
+      cwd: thread.cwd || null,
+      model,
+      approvalPolicy,
+      sandbox: sandboxMode,
+      ...(resolvedLastTurnId ? { lastTurnId: resolvedLastTurnId } : {}),
+    };
+    const res = await this._sendRequest('thread/fork', forkParams);
+    const newProviderThreadId = res?.thread?.id;
+    if (!newProviderThreadId) {
+      throw new Error('codex app-server thread/fork did not return thread.id');
+    }
+    this._loadedThreads.add(newProviderThreadId);
+    return {
+      ok: true,
+      providerThreadId: newProviderThreadId,
+      lastTurnId: resolvedLastTurnId,
+    };
+  }
+
   async fuzzyFileSearch({ root, query = '' }) {
     await this.ensureReady();
     if (!root) return [];

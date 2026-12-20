@@ -510,6 +510,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
         onProviderTurnId(providerTurnId) {
           if (!providerTurnId || active.settled) return;
           active.providerTurnId = providerTurnId;
+          store.updateTurn(threadId, turnId, { providerTurnId }, { defer: false });
           if (active.abortRequested) {
             const latest = store.getThread(threadId) || savedThread;
             Promise.resolve(
@@ -1292,6 +1293,150 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return provider.compactThread({ thread });
   }
 
+  async function revertThread(threadId, { turnId = null, steps = 1 } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (activeTurns.has(threadId) || thread.status === 'running' || thread.status === 'waiting_approval') {
+      throw httpError(409, '对话正在执行中，请等待完成或中止后再回退', 'THREAD_BUSY');
+    }
+    const turns = store.getTurns(threadId);
+    if (turns.length === 0) {
+      throw httpError(400, '当前对话还没有可回退的轮次', 'NO_TURNS_TO_REVERT');
+    }
+
+    let targetIdx = -1;
+    if (typeof turnId === 'string' && turnId.trim()) {
+      targetIdx = turns.findIndex((t) => t.id === turnId.trim());
+      if (targetIdx < 0) {
+        throw httpError(404, '未找到要回退的目标轮次', 'TURN_NOT_FOUND');
+      }
+    } else {
+      const count = Math.max(1, Math.floor(Number(steps) || 1));
+      targetIdx = Math.max(0, turns.length - count);
+    }
+
+    const targetTurn = turns[targetIdx];
+    if (thread.providerThreadId) {
+      if (typeof provider.revertThread !== 'function') {
+        throw httpError(501, '当前驱动不支持对话回退撤销', 'UNSUPPORTED');
+      }
+      await provider.revertThread({
+        thread,
+        beforeTurnId: targetTurn.providerTurnId || null,
+        turnIndex: targetIdx,
+      });
+    }
+
+    const remainingTurns = turns.slice(0, targetIdx);
+    const savedTurns = store.saveTurns(threadId, remainingTurns);
+    const savedThread = store.saveThread({
+      ...thread,
+      status: 'idle',
+      updatedAt: Date.now(),
+    });
+
+    const revertedSummary = {
+      id: targetTurn.id,
+      prompt: targetTurn.prompt || '',
+      attachments: Array.isArray(targetTurn.attachments) ? targetTurn.attachments : [],
+    };
+    const removedCount = turns.length - targetIdx;
+
+    bus.broadcast('thread_reverted', {
+      thread: savedThread,
+      turns: savedTurns,
+      revertedTurn: revertedSummary,
+      removedCount,
+    });
+    bus.broadcast('thread_updated', { thread: savedThread });
+
+    return {
+      thread: savedThread,
+      turns: savedTurns,
+      revertedTurn: revertedSummary,
+      removedCount,
+    };
+  }
+
+  async function forkThread(threadId, { turnId = null, title = '' } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (activeTurns.has(threadId) || thread.status === 'running' || thread.status === 'waiting_approval') {
+      throw httpError(409, '对话正在执行中，请等待完成或中止后再创建分支', 'THREAD_BUSY');
+    }
+
+    const turns = store.getTurns(threadId);
+    let targetIdx = turns.length - 1;
+    if (typeof turnId === 'string' && turnId.trim()) {
+      targetIdx = turns.findIndex((t) => t.id === turnId.trim());
+      if (targetIdx < 0) {
+        throw httpError(404, '未找到用于创建分支的目标轮次', 'TURN_NOT_FOUND');
+      }
+    }
+
+    const isHistoricalCut = targetIdx >= 0 && targetIdx < turns.length - 1;
+    let newProviderThreadId = null;
+    if (thread.providerThreadId) {
+      if (typeof provider.forkThread !== 'function') {
+        throw httpError(501, '当前驱动不支持持久化分支', 'UNSUPPORTED');
+      }
+      const forkRes = await provider.forkThread({
+        thread,
+        lastTurnId: isHistoricalCut ? (turns[targetIdx]?.providerTurnId || null) : null,
+        turnIndex: isHistoricalCut ? targetIdx : null,
+      });
+      newProviderThreadId = forkRes?.providerThreadId || null;
+    }
+
+    const now = Date.now();
+    const newThreadId = randomUUID();
+    const customTitle = typeof title === 'string' ? title.trim() : '';
+    const baseTitle = (thread.title || '新对话').replace(/\s*·\s*分支(?:\s*\d+)?$/, '');
+    const branchTitle = customTitle || `${baseTitle} · 分支`;
+
+    const branchThread = store.saveThread({
+      id: newThreadId,
+      projectId: thread.projectId,
+      title: branchTitle,
+      cwd: thread.cwd,
+      workspaceMode: 'direct',
+      worktreePath: null,
+      worktreeBranch: null,
+      baseBranch: thread.baseBranch || null,
+      providerThreadId: newProviderThreadId,
+      forkedFromThreadId: thread.id,
+      forkedFromTitle: thread.title || '原对话',
+      forkedAtTurnId: targetIdx >= 0 ? turns[targetIdx].id : null,
+      model: thread.model || 'default',
+      reasoningEffort: thread.reasoningEffort || '',
+      permissionMode: thread.permissionMode || 'supervised',
+      archived: false,
+      status: 'idle',
+      createdAt: now,
+      updatedAt: now,
+    });
+    store.touchProject(thread.projectId);
+
+    const copiedTurns = targetIdx >= 0
+      ? turns.slice(0, targetIdx + 1).map((t) => ({
+          ...t,
+          id: randomUUID(),
+          threadId: newThreadId,
+        }))
+      : [];
+    const savedTurns = store.saveTurns(newThreadId, copiedTurns);
+
+    bus.broadcast('thread_updated', { thread: branchThread });
+    return {
+      thread: branchThread,
+      turns: savedTurns,
+    };
+  }
+
   async function startReview(threadId, { instructions = '', baseBranch = '' } = {}) {
     const trimmedInstr = typeof instructions === 'string' ? instructions.trim() : '';
     const trimmedBranch = typeof baseBranch === 'string' ? baseBranch.trim() : '';
@@ -1325,6 +1470,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     listPlugins,
     listMcpServers,
     compactThread,
+    revertThread,
+    forkThread,
     startReview,
     addProject,
     removeProject,

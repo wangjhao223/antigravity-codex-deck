@@ -276,6 +276,28 @@ export function createCodexProvider({
       return adapter.compactThread(params);
     },
 
+    async revertThread(params) {
+      const adapter = getActiveAdapter() ?? (await selectAdapter());
+      if (typeof adapter.revertThread !== 'function') {
+        const err = new Error('当前兼容模式不支持对话回退撤销');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.revertThread(params);
+    },
+
+    async forkThread(params) {
+      const adapter = getActiveAdapter() ?? (await selectAdapter());
+      if (typeof adapter.forkThread !== 'function') {
+        const err = new Error('当前兼容模式不支持持久化分支');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.forkThread(params);
+    },
+
     async fuzzyFileSearch(params) {
       const bin = resolveBinary();
       if (!bin && !customAppAdapter) return [];

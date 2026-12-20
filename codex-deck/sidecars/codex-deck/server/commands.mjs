@@ -242,6 +242,8 @@ export function getBuiltinCommands({ appServerSupported = true } = {}) {
     { name: 'side', usage: '/side [问题]', desc: '打开右侧「侧边聊天」面板并可选发送问题', group: '内置命令', acceptsArgs: true, requiresAppServer: true },
     { name: 'attach', usage: '/attach', desc: '选择本地文件或图片导入到当前对话', group: '内置命令', acceptsArgs: false },
     { name: 'new', usage: '/new', desc: '新建一个空白对话', group: '内置命令', acceptsArgs: false },
+    { name: 'undo', usage: '/undo [步数]', desc: '回退撤销最近 N 轮对话（默认 1 轮，不撤销本地文件修改）', group: '内置命令', acceptsArgs: true, requiresAppServer: true },
+    { name: 'fork', usage: '/fork [分支标题]', desc: '从当前进度创建一条持久化分支对话', group: '内置命令', acceptsArgs: true, requiresAppServer: true },
     { name: 'compact', usage: '/compact', desc: '压缩当前对话上下文（Codex 原生）', group: '内置命令', acceptsArgs: false, requiresAppServer: true },
     { name: 'review', usage: '/review [说明]', desc: '对当前仓库发起 Codex 代码审查', group: '内置命令', acceptsArgs: true, requiresAppServer: true },
     { name: 'model', usage: '/model [模型]', desc: '切换模型（无参数打开菜单）', group: '内置命令', acceptsArgs: true },

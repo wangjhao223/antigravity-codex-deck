@@ -227,6 +227,18 @@ function createAppStore() {
       emit();
     },
 
+    replaceThreadTurns(threadId, thread, turns) {
+      if (!threadId) return;
+      if (thread?.id) {
+        upsertThreadInList(state, thread);
+      }
+      const nextTurns = Array.isArray(turns) ? turns.map(cloneTurn) : [];
+      state.turnsByThread.set(threadId, nextTurns);
+      state.loadedThreads.add(threadId);
+      state.pendingApprovals = state.pendingApprovals.filter((a) => a.threadId !== threadId);
+      emit();
+    },
+
     applySseEvent(eventName, payload) {
       if (!payload && eventName !== 'connected') return;
 
@@ -247,6 +259,22 @@ function createAppStore() {
         case 'thread_updated': {
           if (payload.thread) {
             upsertThreadInList(state, payload.thread);
+            emit();
+          }
+          break;
+        }
+
+        case 'thread_reverted': {
+          const revertedThread = payload.thread;
+          const targetId = revertedThread?.id || payload.threadId;
+          if (targetId) {
+            if (revertedThread) {
+              upsertThreadInList(state, revertedThread);
+            }
+            const nextTurns = Array.isArray(payload.turns) ? payload.turns.map(cloneTurn) : [];
+            state.turnsByThread.set(targetId, nextTurns);
+            state.loadedThreads.add(targetId);
+            state.pendingApprovals = state.pendingApprovals.filter((a) => a.threadId !== targetId);
             emit();
           }
           break;

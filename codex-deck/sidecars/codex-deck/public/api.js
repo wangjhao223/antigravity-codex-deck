@@ -260,6 +260,26 @@
       });
     },
 
+    revertThread(threadId, { turnId = null, steps = 1 } = {}) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/revert`, {
+        method: 'POST',
+        body: {
+          ...(turnId ? { turnId } : {}),
+          ...(steps ? { steps } : {}),
+        },
+      });
+    },
+
+    forkThread(threadId, { turnId = null, title = '' } = {}) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/fork`, {
+        method: 'POST',
+        body: {
+          ...(turnId ? { turnId } : {}),
+          ...(title ? { title } : {}),
+        },
+      });
+    },
+
     startReview(threadId, { instructions = '', baseBranch = '' } = {}) {
       return request(`/api/threads/${encodeURIComponent(threadId)}/review`, {
         method: 'POST',

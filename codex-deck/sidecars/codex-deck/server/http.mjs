@@ -352,6 +352,24 @@ const API_ROUTES = [
   },
   {
     method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/revert$/,
+    status: 200,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.revertThread(decodePathParam(match[1]), body);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/fork$/,
+    status: 201,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.forkThread(decodePathParam(match[1]), body);
+    },
+  },
+  {
+    method: 'POST',
     pattern: /^\/api\/threads\/([^/]+)\/review$/,
     status: 202,
     handler: async ({ req, match, orchestrator }) => {

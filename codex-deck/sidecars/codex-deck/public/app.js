@@ -40,6 +40,7 @@ let codexSkills = [];
 let customPrompts = [];
 let slashCommandsMeta = { cwd: '', fetchedAt: 0, loading: false, sources: null };
 let infoModal = null; // { title: string, items: Array<{ name, meta?, desc? }>, emptyText?: string } | null
+let revertTurnTarget = null; // { threadId, turnId, turnIndex, removedCount, prompt, attachments, mode: 'revert' | 'edit' } | null
 let archiveModalOpen = false;
 let selectedArchiveIds = new Set();
 let slashMenu = {
@@ -54,6 +55,8 @@ const FALLBACK_BUILTIN_SLASH_COMMANDS = [
   { name: 'side', usage: '/side [问题]', desc: '打开右侧「侧边聊天」面板并可选发送问题', group: '内置命令', acceptsArgs: true },
   { name: 'attach', usage: '/attach', desc: '选择本地文件或图片导入到当前对话', group: '内置命令', acceptsArgs: false },
   { name: 'new', usage: '/new', desc: '新建一个空白对话', group: '内置命令', acceptsArgs: false },
+  { name: 'undo', usage: '/undo [步数]', desc: '回退撤销最近 N 轮对话（默认 1 轮，不撤销本地文件修改）', group: '内置命令', acceptsArgs: true },
+  { name: 'fork', usage: '/fork [分支标题]', desc: '从当前进度创建一条持久化分支对话', group: '内置命令', acceptsArgs: true },
   { name: 'compact', usage: '/compact', desc: '压缩当前对话上下文（Codex 原生）', group: '内置命令', acceptsArgs: false },
   { name: 'review', usage: '/review [说明]', desc: '对当前仓库发起 Codex 代码审查', group: '内置命令', acceptsArgs: true },
   { name: 'model', usage: '/model [模型]', desc: '切换模型（无参数打开菜单）', group: '内置命令', acceptsArgs: true },
@@ -507,6 +510,28 @@ async function tryExecuteSlashCommand(rawInput) {
       } catch (err) {
         showToast(err?.message || '压缩上下文失败', 'error');
       }
+      return true;
+
+    case 'undo':
+    case 'revert':
+      clearInput();
+      if (!thread) {
+        showToast('当前还没有可回退的对话', 'error');
+        return true;
+      }
+      {
+        const steps = args ? Math.max(1, parseInt(args, 10) || 1) : 1;
+        await executeRevertThread(thread.id, { steps, restoreToComposer: !els.composerInput.value.trim() });
+      }
+      return true;
+
+    case 'fork':
+      clearInput();
+      if (!thread) {
+        showToast('当前还没有可创建分支的对话', 'error');
+        return true;
+      }
+      await executeForkThread(thread.id, { title: args });
       return true;
 
     case 'review':
@@ -1527,6 +1552,81 @@ function formatTime(ts) {
   return `${hh}:${mm}`;
 }
 
+function formatFullDateTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${mo}-${da} ${hh}:${mm}`;
+}
+
+function formatRelativeTime(ts) {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay}天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+async function executeRevertThread(threadId, { turnId = null, steps = 1, restoreToComposer = false } = {}) {
+  try {
+    const res = await api.revertThread(threadId, { turnId, steps });
+    store.replaceThreadTurns(threadId, res?.thread, res?.turns || []);
+    renderedTurnsMeta.clear();
+    if (restoreToComposer && res?.revertedTurn) {
+      const restoredPrompt = res.revertedTurn.prompt || '';
+      const restoredAttachments = Array.isArray(res.revertedTurn.attachments) ? res.revertedTurn.attachments : [];
+      if (els?.composerInput) {
+        els.composerInput.value = restoredPrompt;
+        autoResizeTextarea();
+        els.composerInput.focus();
+      }
+      if (restoredAttachments.length > 0) {
+        const state = store.getState();
+        state.composerAttachments = restoredAttachments.map((a) => ({ ...a }));
+        renderComposerAttachments(state);
+      }
+    }
+    store.notify(true);
+    showToast(`已回退 ${res?.removedCount || 1} 轮对话（本地文件改动不受影响）`, 'success');
+    return true;
+  } catch (err) {
+    showToast(err?.message || '回退对话失败', 'error');
+    return false;
+  }
+}
+
+async function executeForkThread(threadId, { turnId = null, title = '' } = {}) {
+  try {
+    const res = await api.forkThread(threadId, { turnId, title });
+    if (res?.thread) {
+      store.replaceThreadTurns(res.thread.id, res.thread, res.turns || []);
+      const state = store.getState();
+      state.activeThreadId = res.thread.id;
+      state.activeProjectId = res.thread.projectId;
+      closeSubagentInspector();
+      renderedTurnsMeta.clear();
+      store.notify(true);
+      scrollToBottom(true);
+      showToast(`已创建持久化分支「${res.thread.title || '新分支'}」`, 'success');
+      return true;
+    }
+    return false;
+  } catch (err) {
+    showToast(err?.message || '创建分支失败', 'error');
+    return false;
+  }
+}
+
 function formatCount(n) {
   const num = Number(n || 0);
   if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
@@ -2261,6 +2361,9 @@ function renderSidebar(state) {
                   ${t.workspaceMode === 'worktree' && t.worktreeBranch
                     ? `<span class="thread-wt-chip">${escapeHtml(t.worktreeBranch)}</span>`
                     : ''}
+                  ${t.forkedFromThreadId
+                    ? `<span class="thread-branch-chip" title="分支自「${escapeHtml(t.forkedFromTitle || '原对话')}」">${ICONS.branch}<span>分支</span></span>`
+                    : ''}
                   <span>${escapeHtml(formatTime(t.updatedAt || t.createdAt))}</span>
                 </div>
               </div>
@@ -2409,6 +2512,9 @@ function renderTopbar(state) {
         : ''}
       ${!isNarrow && state.codex?.mode === 'exec-fallback'
         ? '<span class="badge badge-warn" title="app-server 不可用，已自动降级为 codex exec">兼容模式</span>'
+        : ''}
+      ${!isNarrow && thread?.providerThreadId
+        ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fork-current-thread" ${thread.status === 'running' || thread.status === 'waiting_approval' ? 'disabled' : ''} title="从当前进度创建持久化分支 (/fork)">${ICONS.branch}<span>分支</span></button>`
         : ''}
       ${!isNarrow && thread?.providerThreadId
         ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-resume" title="复制终端恢复命令: codex resume ${escapeHtml(thread.providerThreadId)}">${ICONS.terminal}<span>resume</span></button>`
@@ -2626,7 +2732,9 @@ function renderChatStream(state) {
     }
   }
 
-  for (const turn of turns) {
+  const threadBusy = thread.status === 'running' || thread.status === 'waiting_approval';
+  for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
+    const turn = turns[turnIndex];
     const turnApprovalSig = activeApprovals
       .filter((a) => a.turnId === turn.id || !a.turnId)
       .map((a) => `${a.approvalId}:${state.busyApprovals.has(a.approvalId)}`)
@@ -2634,7 +2742,7 @@ function renderChatStream(state) {
     const eventCount = Array.isArray(turn.events) ? turn.events.length : 0;
     const lastEventId = eventCount > 0 ? turn.events[eventCount - 1]?.id : '';
     const lastEventLen = eventCount > 0 ? String(turn.events[eventCount - 1]?.text ?? turn.events[eventCount - 1]?.chunk ?? '').length : 0;
-    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${turnApprovalSig}`;
+    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${turnIndex}`;
 
     let turnNode = turnsStream.querySelector(`[data-turn-id="${CSS.escape(turn.id)}"]`);
     if (turnNode && renderedTurnsMeta.get(turn.id) === turnSig) {
@@ -2649,7 +2757,7 @@ function renderChatStream(state) {
     }
 
     renderedTurnsMeta.set(turn.id, turnSig);
-    turnNode.innerHTML = renderTurnInnerHtml(turn, activeApprovals, state);
+    turnNode.innerHTML = renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy, turnIndex });
   }
 
   if (wasBottom) {
@@ -2899,7 +3007,7 @@ function renderThinkingInlineHtml(block) {
   `;
 }
 
-function renderTurnInnerHtml(turn, activeApprovals, state) {
+function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false } = {}) {
   const isTurnActive = turn.status === 'running' || turn.status === 'waiting_approval';
   const rawBlocks = groupTurnEvents(turn.events || [], activeApprovals, turn.id, isTurnActive);
   const { plan, displayBlocks } = collapseTurnBlocks(rawBlocks, turn.id, isTurnActive);
@@ -2974,9 +3082,29 @@ function renderTurnInnerHtml(turn, activeApprovals, state) {
       </div>`
     : '';
 
+  const actionDisabled = threadBusy ? ' disabled' : '';
+  const revertTitle = threadBusy
+    ? '当前回合执行中，请等待完成或中止后再回退'
+    : '回退到此位置之前（撤销本轮及之后的对话）';
+  const forkTitle = threadBusy
+    ? '当前回合执行中，请等待完成或中止后再创建分支'
+    : '从此位置创建持久化分支（保留到此轮对话）';
+  const editTitle = threadBusy
+    ? '当前回合执行中，请等待完成或中止后再编辑'
+    : '回退到此位置并放回输入框重新编辑';
+
   return `
     ${turn.prompt || attachmentsHtml
-      ? `<div class="user-bubble">${attachmentsHtml}${turn.prompt ? `<p class="user-prompt-text">${escapeHtml(turn.prompt)}</p>` : ''}</div>`
+      ? `<div class="user-msg-group">
+          <div class="user-bubble">${attachmentsHtml}${turn.prompt ? `<p class="user-prompt-text">${escapeHtml(turn.prompt)}</p>` : ''}</div>
+          <div class="user-msg-actions">
+            ${turn.startedAt ? `<span class="user-msg-time" title="${escapeHtml(formatFullDateTime(turn.startedAt))}">${escapeHtml(formatRelativeTime(turn.startedAt))}</span>` : ''}
+            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="copy-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="复制指令">${ICONS.copy}</button>` : ''}
+            <button type="button" class="user-msg-action-btn" data-action="ask-revert-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(revertTitle)}"${actionDisabled}>${ICONS.unarchive}</button>
+            <button type="button" class="user-msg-action-btn" data-action="fork-from-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(forkTitle)}"${actionDisabled}>${ICONS.branch}</button>
+            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="edit-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(editTitle)}"${actionDisabled}>${ICONS.edit}</button>` : ''}
+          </div>
+        </div>`
       : ''}
     <div class="turn-assistant-stream">
       ${planHtml}
@@ -3982,13 +4110,15 @@ function renderModalLayer(state) {
     ? `add-proj:${state.codex?.codexHome || ''}:${folderBrowser.version}:${hostWorkspacePaths.join('|')}`
     : state.deleteThreadTarget
       ? `del-thread:${state.deleteThreadTarget.id}`
-      : state.patchModal
-        ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
-        : archiveModalOpen
-          ? `archive:${archivedIdsSig}`
-          : infoModal
-            ? `info:${infoModal.title}:${infoModal.items.length}`
-            : 'none';
+      : revertTurnTarget
+        ? `revert-turn:${revertTurnTarget.threadId}:${revertTurnTarget.turnId}:${revertTurnTarget.mode}`
+        : state.patchModal
+          ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
+          : archiveModalOpen
+            ? `archive:${archivedIdsSig}`
+            : infoModal
+              ? `info:${infoModal.title}:${infoModal.items.length}`
+              : 'none';
 
   if (modalKey === lastSig.modal) return;
   lastSig.modal = modalKey;
@@ -4113,6 +4243,33 @@ function renderModalLayer(state) {
         <div class="modal-footer">
           <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
           <button type="button" class="btn btn-danger btn-xs" data-action="confirm-delete-thread" data-thread-id="${escapeHtml(target.id)}">确认删除</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (revertTurnTarget) {
+    const rt = revertTurnTarget;
+    const isEditMode = rt.mode === 'edit';
+    const preview = rt.prompt
+      ? (rt.prompt.length > 100 ? `${rt.prompt.slice(0, 100)}…` : rt.prompt)
+      : '（无文本指令）';
+    els.modalLayer.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="${isEditMode ? '回退并重新编辑' : '回退对话确认'}">
+        <div class="modal-header">
+          <h3>${isEditMode ? '回退并重新编辑' : '回退到此位置'}</h3>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
+        </div>
+        <p class="onboarding-sub">将把当前对话回退到下面这条指令之前，共移除 <strong>${rt.removedCount}</strong> 轮对话记录（不会撤销已修改的本地文件）：</p>
+        <div class="revert-preview-box">${escapeHtml(preview)}</div>
+        <label class="worktree-toggle">
+          <input id="revert-restore-prompt" type="checkbox" ${isEditMode ? 'checked' : ''}>
+          <span>将该条指令放回输入框，方便修改后重发</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="confirm-revert-turn">${isEditMode ? '回退并编辑' : '确认回退'}</button>
         </div>
       </div>
     `;
@@ -4759,6 +4916,7 @@ function bindGlobalEvents() {
       case 'close-modal':
         state.addProjectModalOpen = false;
         state.deleteThreadTarget = null;
+        revertTurnTarget = null;
         state.patchModal = null;
         archiveModalOpen = false;
         infoModal = null;
@@ -4916,6 +5074,64 @@ function bindGlobalEvents() {
         const tid = actionEl.getAttribute('data-thread-id');
         const cb = els.modalLayer.querySelector('#delete-remove-worktree');
         await handleConfirmDeleteThread(tid, cb ? cb.checked : false);
+        break;
+      }
+      case 'copy-turn-prompt': {
+        const tid = actionEl.getAttribute('data-turn-id');
+        const turns = getActiveTurns(state);
+        const turn = turns.find((item) => item.id === tid);
+        if (turn?.prompt) {
+          await copyText(turn.prompt, '已复制该条指令');
+        }
+        break;
+      }
+      case 'ask-revert-turn':
+      case 'edit-turn-prompt': {
+        const turnId = actionEl.getAttribute('data-turn-id');
+        const thread = getActiveThread(state);
+        if (!thread || !turnId) break;
+        const turns = getActiveTurns(state);
+        const turnIndex = turns.findIndex((item) => item.id === turnId);
+        if (turnIndex < 0) break;
+        const turn = turns[turnIndex];
+        revertTurnTarget = {
+          threadId: thread.id,
+          turnId: turn.id,
+          turnIndex,
+          removedCount: turns.length - turnIndex,
+          prompt: turn.prompt || '',
+          attachments: Array.isArray(turn.attachments) ? turn.attachments : [],
+          mode: action === 'edit-turn-prompt' ? 'edit' : 'revert',
+        };
+        lastSig.modal = '';
+        store.notify(true);
+        break;
+      }
+      case 'confirm-revert-turn': {
+        if (!revertTurnTarget) break;
+        const target = revertTurnTarget;
+        const restoreCb = els.modalLayer.querySelector('#revert-restore-prompt');
+        const restoreToComposer = restoreCb ? restoreCb.checked : (target.mode === 'edit');
+        revertTurnTarget = null;
+        lastSig.modal = '';
+        store.notify(true);
+        await executeRevertThread(target.threadId, {
+          turnId: target.turnId,
+          restoreToComposer,
+        });
+        break;
+      }
+      case 'fork-from-turn': {
+        const turnId = actionEl.getAttribute('data-turn-id');
+        const thread = getActiveThread(state);
+        if (!thread || !turnId) break;
+        await executeForkThread(thread.id, { turnId });
+        break;
+      }
+      case 'fork-current-thread': {
+        const thread = getActiveThread(state);
+        if (!thread) break;
+        await executeForkThread(thread.id);
         break;
       }
       case 'toggle-show-archived':
@@ -5232,6 +5448,7 @@ function bindGlobalEvents() {
       const state = store.getState();
       state.addProjectModalOpen = false;
       state.deleteThreadTarget = null;
+      revertTurnTarget = null;
       state.patchModal = null;
       archiveModalOpen = false;
       infoModal = null;

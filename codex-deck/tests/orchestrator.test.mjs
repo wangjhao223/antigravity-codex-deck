@@ -624,4 +624,93 @@ describe('sse & orchestrator', () => {
 
     await orchestrator.shutdown();
   });
+
+  it('persists providerTurnId, forks persistent branches from any turn, and reverts cleanly', async () => {
+    const dataDir = makeTempDir('codex-deck-data-rf-');
+    const projDir = makeTempDir('codex-deck-proj-rf-');
+
+    const store = createStore({ dataDir });
+    const busEvents = [];
+    const bus = {
+      events: busEvents,
+      broadcast(eventName, payload) {
+        busEvents.push({ eventName, payload });
+      },
+      closeAll() {},
+    };
+    const calls = { revert: [], fork: [] };
+    let seq = 0;
+
+    const provider = {
+      async getStatus() {
+        return { available: true, mode: 'app-server' };
+      },
+      async listModels() {
+        return [];
+      },
+      async startTurn({ prompt, onProviderThreadId, onProviderTurnId, onEvent, onDone }) {
+        seq += 1;
+        const pTurnId = `pturn_${seq}`;
+        onProviderThreadId?.('pthread_root');
+        onProviderTurnId?.(pTurnId);
+        onEvent?.({ type: 'text_delta', text: `回复:${prompt}` });
+        onDone?.({ status: 'completed' });
+        return { providerThreadId: 'pthread_root', providerTurnId: pTurnId };
+      },
+      async abortTurn() {
+        return { ok: true };
+      },
+      async revertThread(params) {
+        calls.revert.push(params);
+        return { ok: true, providerThreadId: params.thread.providerThreadId, beforeTurnId: params.beforeTurnId };
+      },
+      async forkThread(params) {
+        calls.fork.push(params);
+        return { ok: true, providerThreadId: `pthread_fork_${calls.fork.length}`, lastTurnId: params.lastTurnId };
+      },
+      async shutdown() {},
+    };
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({ projectId: project.id });
+
+    const t1 = await orchestrator.startTurn(thread.id, { prompt: '第一条指令' });
+    const t2 = await orchestrator.startTurn(thread.id, { prompt: '第二条指令' });
+    const t3 = await orchestrator.startTurn(thread.id, { prompt: '第三条指令' });
+
+    const storedBefore = store.getTurns(thread.id);
+    assert.equal(storedBefore.length, 3);
+    assert.equal(storedBefore[0].providerTurnId, 'pturn_1');
+    assert.equal(storedBefore[1].providerTurnId, 'pturn_2');
+    assert.equal(storedBefore[2].providerTurnId, 'pturn_3');
+
+    // Fork at historical turn #2 (inclusive)
+    const forked = await orchestrator.forkThread(thread.id, { turnId: t2.turnId, title: '实验分支' });
+    assert.equal(calls.fork.length, 1);
+    assert.equal(calls.fork[0].lastTurnId, 'pturn_2');
+    assert.equal(forked.thread.title, '实验分支');
+    assert.equal(forked.thread.providerThreadId, 'pthread_fork_1');
+    assert.equal(forked.thread.forkedFromThreadId, thread.id);
+    assert.equal(forked.turns.length, 2);
+    assert.equal(forked.turns[1].prompt, '第二条指令');
+    assert.equal(forked.turns[1].providerTurnId, 'pturn_2');
+
+    // Revert root thread to before turn #2 (drops turn #2 and turn #3)
+    const reverted = await orchestrator.revertThread(thread.id, { turnId: t2.turnId });
+    assert.equal(calls.revert.length, 1);
+    assert.equal(calls.revert[0].beforeTurnId, 'pturn_2');
+    assert.equal(reverted.removedCount, 2);
+    assert.equal(reverted.turns.length, 1);
+    assert.equal(reverted.turns[0].id, t1.turnId);
+    assert.equal(reverted.revertedTurn.prompt, '第二条指令');
+    assert.equal(store.getTurns(thread.id).length, 1);
+    assert.ok(bus.events.some((e) => e.eventName === 'thread_reverted'));
+
+    // Forked branch remains untouched (still 2 turns)
+    assert.equal(store.getTurns(forked.thread.id).length, 2);
+    assert.ok(t3.turnId);
+
+    await orchestrator.shutdown();
+  });
 });
