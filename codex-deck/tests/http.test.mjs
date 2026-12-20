@@ -323,16 +323,19 @@ describe('HTTP + SSE sidecar server', () => {
     const rootRes = await fetch(`${started.origin}/`);
     assert.equal(rootRes.status, 200);
     assert.match(rootRes.headers.get('content-type'), /text\/html/);
+    assert.equal(rootRes.headers.get('cache-control'), 'no-store');
     assert.match(await rootRes.text(), /Codex Deck/);
 
     const preloadRes = await fetch(`${started.origin}/preload.js`);
     assert.equal(preloadRes.status, 200);
     assert.match(preloadRes.headers.get('content-type'), /application\/javascript/);
+    assert.equal(preloadRes.headers.get('cache-control'), 'no-store');
     assert.equal(await preloadRes.text(), 'window.__ANTIGRAVITY_PRELOAD__ = true;');
 
     const jsRes = await fetch(`${started.origin}/app.js`);
     assert.equal(jsRes.status, 200);
     assert.match(jsRes.headers.get('content-type'), /application\/javascript/);
+    assert.equal(jsRes.headers.get('cache-control'), 'no-store');
 
     const mjsRes = await fetch(`${started.origin}/nested/mod.mjs`);
     assert.equal(mjsRes.status, 200);

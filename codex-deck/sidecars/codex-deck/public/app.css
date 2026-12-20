@@ -384,6 +384,17 @@ details[open] > summary .ui-icon-chevron {
   border-radius: 7px;
 }
 
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-icon.is-spinning .ui-icon,
+.is-spinning > .ui-icon {
+  animation: ui-spin 0.7s linear infinite;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

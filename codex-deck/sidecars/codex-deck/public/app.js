@@ -33,6 +33,9 @@ let sseClient = null;
 let toastTimer = null;
 let chatRenderRaf = null;
 let autoScrollEnabled = true;
+let isQuickRefreshing = false;
+
+const QUICK_REFRESH_STORAGE_KEY = 'codex_deck_quick_refresh_restore';
 
 let hostWorkspacePaths = [];
 let builtinSlashCommands = [];
@@ -1703,7 +1706,105 @@ function getQuickFillExamplePath(state) {
 // Data Loading & Actions
 // =========================================================================
 
-async function runBootstrap() {
+function canHardReload() {
+  const protocol = global.location?.protocol || '';
+  return (protocol === 'http:' || protocol === 'https:') && !global.sidecar?.isMcpApp;
+}
+
+function saveQuickRefreshSnapshot(state) {
+  try {
+    if (!global.sessionStorage) return;
+    const snapshot = {
+      activeProjectId: state.activeProjectId || null,
+      activeThreadId: state.activeThreadId || null,
+      rightPanelOpen: Boolean(state.rightPanelOpen),
+      rightPanelUserToggled: Boolean(state.rightPanelUserToggled),
+      rightPanelTab: state.rightPanelTab === 'diff' || state.rightPanelTab === 'side' ? state.rightPanelTab : 'status',
+      sidebarCollapsed: Boolean(state.sidebarCollapsed),
+      ts: Date.now(),
+    };
+    global.sessionStorage.setItem(QUICK_REFRESH_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota/sandbox errors.
+  }
+}
+
+function consumeQuickRefreshSnapshot() {
+  try {
+    if (!global.sessionStorage) return null;
+    const raw = global.sessionStorage.getItem(QUICK_REFRESH_STORAGE_KEY);
+    if (!raw) return null;
+    global.sessionStorage.removeItem(QUICK_REFRESH_STORAGE_KEY);
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > 5 * 60 * 1000) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function buildCacheBustedReloadUrl(href = global.location?.href) {
+  const url = new URL(href);
+  url.searchParams.set('_r', String(Date.now()));
+  return url.toString();
+}
+
+async function performSoftRefresh() {
+  if (isQuickRefreshing) return;
+  isQuickRefreshing = true;
+  lastSig.topbar = '';
+  renderTopbar(store.getState());
+  const startedAt = Date.now();
+  try {
+    const ok = await runBootstrap({ forceReloadCommands: true });
+    if (ok) {
+      const state = store.getState();
+      if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+        await loadSideChat(state.activeThreadId);
+      }
+      if (sseClient && typeof sseClient.forceReconnect === 'function') {
+        sseClient.forceReconnect();
+      } else {
+        startSseStream();
+      }
+      showToast('已刷新最新状态', 'success');
+    }
+  } finally {
+    const elapsed = Date.now() - startedAt;
+    const remain = Math.max(0, 400 - elapsed);
+    if (remain > 0) {
+      await new Promise((resolve) => setTimeout(resolve, remain));
+    }
+    isQuickRefreshing = false;
+    lastSig.topbar = '';
+    renderTopbar(store.getState());
+  }
+}
+
+async function handleQuickRefresh(ev) {
+  if (isQuickRefreshing) return;
+  const softOnly = Boolean(ev?.shiftKey);
+  if (!softOnly && canHardReload()) {
+    const state = store.getState();
+    isQuickRefreshing = true;
+    lastSig.topbar = '';
+    renderTopbar(state);
+    saveQuickRefreshSnapshot(state);
+    try {
+      const nextUrl = buildCacheBustedReloadUrl(global.location.href);
+      global.location.replace(nextUrl);
+      return;
+    } catch {
+      isQuickRefreshing = false;
+    }
+  }
+  await performSoftRefresh();
+}
+
+async function runBootstrap({ forceReloadCommands = false } = {}) {
   const state = store.getState();
   try {
     const data = await api.bootstrap();
@@ -1711,15 +1812,21 @@ async function runBootstrap() {
     if (!sseClient) {
       startSseStream();
     }
-    void loadSlashCommands();
+    void loadSlashCommands({ forceReload: forceReloadCommands });
     if (state.activeThreadId) {
       await loadThreadDetail(state.activeThreadId, { silent: true });
       const activeThread = state.threads.find((t) => t.id === state.activeThreadId);
       const activeProj = state.projects.find((p) => p.id === activeThread?.projectId);
-      if (state.diffDrawerOpen || activeProj?.isGitRepo || activeThread?.workspaceMode === 'worktree') {
+      if (
+        state.diffDrawerOpen
+        || (state.rightPanelOpen && state.rightPanelTab === 'diff')
+        || activeProj?.isGitRepo
+        || activeThread?.workspaceMode === 'worktree'
+      ) {
         await refreshThreadDiff(state.activeThreadId, { silent: true });
       }
     }
+    return true;
   } catch (err) {
     state.loading = false;
     if (err instanceof ApiError && err.status === 401) {
@@ -1732,6 +1839,7 @@ async function runBootstrap() {
       showToast(err?.message || '初始化失败', 'error');
     }
     store.notify();
+    return false;
   }
 }
 
@@ -2514,6 +2622,7 @@ function renderTopbar(state) {
     sidebarOpen: state.sidebarOpen,
     rightPanelOpen: state.rightPanelOpen,
     rightPanelTab: state.rightPanelTab,
+    isQuickRefreshing,
     sideChatRunning,
     sseStatus: state.sseStatus,
     thread: thread ? [thread.id, thread.title, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status] : null,
@@ -2573,6 +2682,7 @@ function renderTopbar(state) {
       ${thread
         ? `<button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'diff' ? 'btn-primary' : 'btn-ghost'}" data-action="open-diff-tab" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
         : ''}
+      <button type="button" class="btn btn-ghost btn-icon ${isQuickRefreshing ? 'is-spinning' : ''}" data-action="quick-refresh" ${isQuickRefreshing ? 'disabled' : ''} title="快捷刷新（重载界面并同步最新状态；Shift+点击仅同步状态）" aria-label="快捷刷新（重载界面并同步最新状态）">${ICONS.refresh}</button>
       <button type="button" class="btn btn-ghost btn-icon ${state.rightPanelOpen ? 'is-active-toggle' : ''}" data-action="toggle-right-panel" title="${state.rightPanelOpen ? '收起右侧状态栏' : '展开右侧状态栏'}">${ICONS.panelRight}</button>
     </div>
   `;
@@ -5050,6 +5160,9 @@ function bindGlobalEvents() {
       case 'refresh-bootstrap':
         runBootstrap();
         break;
+      case 'quick-refresh':
+        void handleQuickRefresh(ev);
+        break;
       case 'new-thread':
         enterNewThreadDraft();
         break;
@@ -5615,6 +5728,33 @@ function startSseStream() {
 }
 
 async function init() {
+  const refreshSnapshot = consumeQuickRefreshSnapshot();
+  if (refreshSnapshot) {
+    const state = store.getState();
+    if (refreshSnapshot.activeProjectId) {
+      state.activeProjectId = refreshSnapshot.activeProjectId;
+    }
+    if (refreshSnapshot.activeThreadId) {
+      state.activeThreadId = refreshSnapshot.activeThreadId;
+    }
+    if (typeof refreshSnapshot.sidebarCollapsed === 'boolean') {
+      state.sidebarCollapsed = refreshSnapshot.sidebarCollapsed;
+    }
+    if (typeof refreshSnapshot.rightPanelOpen === 'boolean') {
+      state.rightPanelOpen = refreshSnapshot.rightPanelOpen;
+    }
+    if (typeof refreshSnapshot.rightPanelUserToggled === 'boolean') {
+      state.rightPanelUserToggled = refreshSnapshot.rightPanelUserToggled;
+    }
+    if (
+      refreshSnapshot.rightPanelTab === 'status'
+      || refreshSnapshot.rightPanelTab === 'side'
+      || refreshSnapshot.rightPanelTab === 'diff'
+    ) {
+      state.rightPanelTab = refreshSnapshot.rightPanelTab;
+    }
+  }
+
   mountShell();
   store.subscribe(renderAll);
   renderAll(store.getState());
@@ -5626,7 +5766,14 @@ async function init() {
     global.sidecar.onWorkspaceChange(updateHostWorkspaceUris);
   }
 
-  await runBootstrap();
+  const bootstrapOk = await runBootstrap();
+  if (refreshSnapshot && bootstrapOk) {
+    const state = store.getState();
+    if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+      void loadSideChat(state.activeThreadId);
+    }
+    showToast('界面已刷新', 'success');
+  }
 
   // Resync if webview resumes from hidden/suspended state
   document.addEventListener('visibilitychange', () => {
