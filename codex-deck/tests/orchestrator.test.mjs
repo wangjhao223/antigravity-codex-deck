@@ -713,4 +713,136 @@ describe('sse & orchestrator', () => {
 
     await orchestrator.shutdown();
   });
+
+  it('exposes cliSettings, toggles experimental features, preserves serviceTier/approvalsReviewer, and manages Goals', async () => {
+    const dataDir = makeTempDir('codex-deck-data-goal-');
+    const projDir = makeTempDir('codex-deck-proj-goal-');
+
+    const store = createStore({ dataDir });
+    const busEvents = [];
+    const bus = {
+      events: busEvents,
+      broadcast(eventName, payload) {
+        busEvents.push({ eventName, payload });
+      },
+      closeAll() {},
+    };
+
+    let globalHandler = null;
+    let goalsEnabled = false;
+    let storedGoal = null;
+    const capturedTurnThreads = [];
+
+    const provider = {
+      setGlobalNotificationHandler(fn) {
+        globalHandler = fn;
+      },
+      async getStatus() {
+        return { available: true, mode: 'app-server' };
+      },
+      async listModels() {
+        return [];
+      },
+      async readCliSettings() {
+        return {
+          config: { model: 'gpt-6.3-astra', serviceTier: 'default', features: { goals: goalsEnabled } },
+          permissionProfiles: [{ id: 'default', description: 'Default', allowed: true }],
+          experimentalFeatures: [{ name: 'goals', stage: 'beta', enabled: goalsEnabled, displayName: 'Goals', description: null, announcement: null }],
+        };
+      },
+      async setExperimentalFeature(name, enabled) {
+        assert.equal(name, 'goals');
+        goalsEnabled = enabled;
+        return { ok: true, name, enabled };
+      },
+      async ensureProviderThread() {
+        return { providerThreadId: 'pt_precreated_1' };
+      },
+      async getThreadGoal({ providerThreadId }) {
+        assert.equal(providerThreadId, 'pt_precreated_1');
+        return storedGoal;
+      },
+      async setThreadGoal({ providerThreadId, objective, status, tokenBudget }) {
+        assert.equal(providerThreadId, 'pt_precreated_1');
+        storedGoal = { objective, status: status || 'active', tokenBudget: tokenBudget ?? null };
+        return storedGoal;
+      },
+      async clearThreadGoal({ providerThreadId }) {
+        assert.equal(providerThreadId, 'pt_precreated_1');
+        storedGoal = null;
+        return { ok: true };
+      },
+      async forkThread({ thread }) {
+        return { ok: true, providerThreadId: `${thread.providerThreadId}_fork`, lastTurnId: null };
+      },
+      async startTurn({ thread, onDone }) {
+        capturedTurnThreads.push(thread);
+        onDone?.({ status: 'completed' });
+        return { providerThreadId: thread.providerThreadId, providerTurnId: 'pt_1' };
+      },
+      async abortTurn() {
+        return { ok: true };
+      },
+      async shutdown() {},
+    };
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const boot = await orchestrator.bootstrap();
+    assert.equal(boot.cliSettings.config.model, 'gpt-6.3-astra');
+    assert.equal(boot.cliSettings.permissionProfiles.length, 1);
+    assert.equal(boot.cliSettings.experimentalFeatures[0].enabled, false);
+
+    const toggled = await orchestrator.setExperimentalFeature('goals', true);
+    assert.equal(toggled.ok, true);
+    assert.equal(toggled.cliSettings.experimentalFeatures[0].enabled, true);
+    assert.ok(busEvents.some((e) => e.eventName === 'cli_settings_updated'));
+
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({
+      projectId: project.id,
+      serviceTier: 'priority',
+      approvalsReviewer: 'auto_review',
+    });
+    assert.equal(thread.serviceTier, 'priority');
+    assert.equal(thread.approvalsReviewer, 'auto_review');
+
+    // Setting a goal before Turn 1 pre-creates and persists providerThreadId
+    const setRes = await orchestrator.setThreadGoal(thread.id, {
+      objective: 'Ship v2 cleanly',
+      tokenBudget: 10000,
+    });
+    assert.deepEqual(setRes.goal, { objective: 'Ship v2 cleanly', status: 'active', tokenBudget: 10000 });
+    assert.equal(orchestrator.getThreadDetail(thread.id).thread.providerThreadId, 'pt_precreated_1');
+    assert.deepEqual(orchestrator.getThreadDetail(thread.id).goal, setRes.goal);
+    assert.ok(busEvents.some((e) => e.eventName === 'thread_goal_updated' && e.payload.threadId === thread.id));
+
+    // Fork preserves serviceTier and approvalsReviewer
+    const forked = await orchestrator.forkThread(thread.id, { title: 'Goal branch' });
+    assert.equal(forked.thread.serviceTier, 'priority');
+    assert.equal(forked.thread.approvalsReviewer, 'auto_review');
+
+    // Notification updates goal cache and broadcasts SSE
+    globalHandler?.({
+      method: 'thread/goal/updated',
+      params: { threadId: 'pt_precreated_1', goal: { objective: 'Updated via CLI', status: 'paused' } },
+    });
+    assert.deepEqual(orchestrator.getThreadDetail(thread.id).goal, {
+      objective: 'Updated via CLI',
+      status: 'paused',
+    });
+
+    // Updating thread & starting turn with explicit override
+    orchestrator.updateThread(thread.id, { serviceTier: 'default', approvalsReviewer: 'guardian_subagent' });
+    await orchestrator.startTurn(thread.id, { prompt: 'Run', serviceTier: 'priority' });
+    assert.equal(capturedTurnThreads[0].serviceTier, 'priority');
+    assert.equal(capturedTurnThreads[0].approvalsReviewer, 'guardian_subagent');
+
+    // Clear goal
+    const cleared = await orchestrator.clearThreadGoal(thread.id);
+    assert.deepEqual(cleared, { ok: true });
+    assert.equal((await orchestrator.getThreadGoal(thread.id)).goal, null);
+    assert.ok(busEvents.some((e) => e.eventName === 'thread_goal_cleared' && e.payload.threadId === thread.id));
+
+    await orchestrator.shutdown();
+  });
 });

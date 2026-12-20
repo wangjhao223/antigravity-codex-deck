@@ -181,13 +181,45 @@
       });
     },
 
-    startTurn(threadId, prompt, skills, attachments) {
+    startTurn(threadId, prompt, skills, attachments, options) {
       const body = { prompt };
       if (Array.isArray(skills) && skills.length > 0) body.skills = skills;
       if (Array.isArray(attachments) && attachments.length > 0) body.attachments = attachments;
+      if (options && typeof options === 'object') {
+        if (options.serviceTier !== undefined) body.serviceTier = options.serviceTier;
+        if (options.approvalsReviewer !== undefined) body.approvalsReviewer = options.approvalsReviewer;
+      }
       return request(`/api/threads/${encodeURIComponent(threadId)}/turns`, {
         method: 'POST',
         body,
+      });
+    },
+
+    getCliSettings() {
+      return request('/api/cli-settings');
+    },
+
+    setExperimentalFeature(name, enabled) {
+      return request('/api/cli-settings/feature', {
+        method: 'POST',
+        body: { name, enabled },
+      });
+    },
+
+    getThreadGoal(threadId) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/goal`);
+    },
+
+    setThreadGoal(threadId, payload = {}) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/goal`, {
+        method: 'POST',
+        body: payload,
+      });
+    },
+
+    clearThreadGoal(threadId) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/goal`, {
+        method: 'DELETE',
       });
     },
 

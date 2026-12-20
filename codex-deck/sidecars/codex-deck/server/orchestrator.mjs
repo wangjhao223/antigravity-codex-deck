@@ -25,7 +25,33 @@ const VALID_PERMISSION_MODES = new Set([
   'full-access',
 ]);
 const VALID_WORKSPACE_MODES = new Set(['direct', 'worktree']);
+const VALID_APPROVALS_REVIEWERS = new Set(['user', 'auto_review', 'guardian_subagent']);
 const DELTA_EVENT_TYPES = new Set(['text_delta', 'thinking_delta', 'command_output']);
+
+function emptyCliSettings() {
+  return { config: null, permissionProfiles: [], experimentalFeatures: [] };
+}
+
+function normalizeOptionalServiceTier(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val !== 'string') {
+    throw httpError(400, 'serviceTier must be a string or null', 'INVALID_SERVICE_TIER');
+  }
+  return val.trim() || null;
+}
+
+function normalizeOptionalApprovalsReviewer(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val !== 'string') {
+    throw httpError(400, 'approvalsReviewer must be a string or null', 'INVALID_APPROVALS_REVIEWER');
+  }
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (!VALID_APPROVALS_REVIEWERS.has(trimmed)) {
+    throw httpError(400, `Invalid approvalsReviewer: ${val}`, 'INVALID_APPROVALS_REVIEWER');
+  }
+  return trimmed;
+}
 
 function httpError(statusCode, message, code) {
   const err = new Error(message);
@@ -57,7 +83,43 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
   const activeTurns = new Map();
   const pendingApprovals = new Map();
   const sideChats = new Map(); // threadId -> { threadId, sideProviderThreadId, forkedFromProviderThreadId, status, turns, active }
+  const threadGoals = new Map(); // threadId -> ThreadGoal | null
   let shutdownPromise = null;
+
+  function findLocalThreadIdByProviderId(providerThreadId) {
+    if (!providerThreadId) return null;
+    const match = store
+      .listThreads({ includeArchived: true })
+      .find((t) => t.providerThreadId === providerThreadId);
+    return match ? match.id : null;
+  }
+
+  if (typeof provider?.setGlobalNotificationHandler === 'function') {
+    provider.setGlobalNotificationHandler((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      const localThreadId = findLocalThreadIdByProviderId(msg.params?.threadId);
+      if (!localThreadId) return;
+
+      if (msg.method === 'thread/goal/updated') {
+        const goal = msg.params?.goal && typeof msg.params.goal === 'object' ? msg.params.goal : null;
+        threadGoals.set(localThreadId, goal);
+        const existing = store.getThread(localThreadId);
+        if (existing) {
+          existing.goal = goal;
+          store.saveThread(existing);
+        }
+        bus.broadcast('thread_goal_updated', { threadId: localThreadId, goal });
+      } else if (msg.method === 'thread/goal/cleared') {
+        threadGoals.set(localThreadId, null);
+        const existing = store.getThread(localThreadId);
+        if (existing) {
+          existing.goal = null;
+          store.saveThread(existing);
+        }
+        bus.broadcast('thread_goal_cleared', { threadId: localThreadId });
+      }
+    });
+  }
 
   function normalizeAttachmentsInput(rawAttachments) {
     if (!Array.isArray(rawAttachments)) return [];
@@ -163,19 +225,180 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     }
   }
 
+  async function getCliSettings() {
+    if (typeof provider.readCliSettings !== 'function') {
+      return emptyCliSettings();
+    }
+    try {
+      const settings = await provider.readCliSettings();
+      if (!settings || typeof settings !== 'object') {
+        return emptyCliSettings();
+      }
+      return {
+        config: settings.config ?? null,
+        permissionProfiles: Array.isArray(settings.permissionProfiles)
+          ? settings.permissionProfiles
+          : [],
+        experimentalFeatures: Array.isArray(settings.experimentalFeatures)
+          ? settings.experimentalFeatures
+          : [],
+        ...(settings.fetchedAt ? { fetchedAt: settings.fetchedAt } : {}),
+      };
+    } catch {
+      return emptyCliSettings();
+    }
+  }
+
+  async function setExperimentalFeature(name, enabled) {
+    if (typeof name !== 'string' || !name.trim()) {
+      throw httpError(400, 'name must be a non-empty string', 'INVALID_FEATURE_NAME');
+    }
+    if (typeof enabled !== 'boolean') {
+      throw httpError(400, 'enabled must be a boolean', 'INVALID_FEATURE_ENABLED');
+    }
+    if (typeof provider.setExperimentalFeature !== 'function') {
+      throw httpError(501, '当前驱动不支持动态切换实验特性', 'UNSUPPORTED');
+    }
+    const trimmed = name.trim();
+    await provider.setExperimentalFeature(trimmed, enabled);
+    const cliSettings = await getCliSettings();
+    bus.broadcast('cli_settings_updated', { cliSettings });
+    return { ok: true, name: trimmed, enabled, cliSettings };
+  }
+
+  async function getThreadGoal(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    const cached = threadGoals.has(threadId) ? threadGoals.get(threadId) : (thread.goal ?? null);
+    if (!thread.providerThreadId || typeof provider.getThreadGoal !== 'function') {
+      return { goal: cached };
+    }
+    try {
+      const goal = await provider.getThreadGoal({
+        providerThreadId: thread.providerThreadId,
+        cwd: thread.cwd,
+      });
+      const normalized = goal && typeof goal === 'object' ? goal : null;
+      threadGoals.set(threadId, normalized);
+      return { goal: normalized };
+    } catch {
+      return { goal: cached };
+    }
+  }
+
+  async function setThreadGoal(threadId, { objective, status, tokenBudget } = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const payload = {};
+    if (objective !== undefined) {
+      if (typeof objective !== 'string' || !objective.trim()) {
+        throw httpError(400, 'objective must be a non-empty string', 'INVALID_GOAL_OBJECTIVE');
+      }
+      payload.objective = objective.trim();
+    }
+    if (status !== undefined) {
+      if (typeof status !== 'string' || !status.trim()) {
+        throw httpError(400, 'status must be a non-empty string', 'INVALID_GOAL_STATUS');
+      }
+      payload.status = status.trim();
+    }
+    if (tokenBudget !== undefined) {
+      if (tokenBudget !== null && (typeof tokenBudget !== 'number' || !Number.isFinite(tokenBudget) || tokenBudget < 0)) {
+        throw httpError(400, 'tokenBudget must be a non-negative number or null', 'INVALID_GOAL_BUDGET');
+      }
+      payload.tokenBudget = tokenBudget;
+    }
+    if (payload.objective === undefined && payload.status === undefined && payload.tokenBudget === undefined) {
+      throw httpError(400, 'At least one of objective, status, or tokenBudget is required', 'INVALID_GOAL');
+    }
+
+    if (typeof provider.setThreadGoal !== 'function') {
+      throw httpError(501, '当前驱动不支持持续目标模式 (Goals)', 'UNSUPPORTED');
+    }
+
+    let providerThreadId = thread.providerThreadId || null;
+    if (!providerThreadId) {
+      if (typeof provider.ensureProviderThread !== 'function') {
+        throw httpError(501, '当前驱动不支持预创建会话线程', 'UNSUPPORTED');
+      }
+      const ensured = await provider.ensureProviderThread({
+        cwd: thread.cwd,
+        model: thread.model,
+        permissionMode: thread.permissionMode,
+        serviceTier: thread.serviceTier ?? null,
+        approvalsReviewer: thread.approvalsReviewer ?? null,
+      });
+      providerThreadId = ensured?.providerThreadId;
+      if (!providerThreadId) {
+        throw httpError(500, 'Failed to initialize provider thread for goal', 'PROVIDER_THREAD_INIT_FAILED');
+      }
+      const latestForId = store.getThread(threadId) || thread;
+      latestForId.providerThreadId = providerThreadId;
+      latestForId.updatedAt = Date.now();
+      const savedWithId = store.saveThread(latestForId);
+      bus.broadcast('thread_updated', { thread: savedWithId });
+    }
+
+    const goal = await provider.setThreadGoal({
+      providerThreadId,
+      cwd: thread.cwd,
+      ...payload,
+    });
+    const normalized = goal && typeof goal === 'object' ? goal : null;
+    threadGoals.set(threadId, normalized);
+    const latest = store.getThread(threadId);
+    if (latest) {
+      latest.goal = normalized;
+      store.saveThread(latest);
+    }
+    bus.broadcast('thread_goal_updated', { threadId, goal: normalized });
+    return { goal: normalized };
+  }
+
+  async function clearThreadGoal(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    if (thread.providerThreadId) {
+      if (typeof provider.clearThreadGoal !== 'function') {
+        throw httpError(501, '当前驱动不支持持续目标模式 (Goals)', 'UNSUPPORTED');
+      }
+      await provider.clearThreadGoal({
+        providerThreadId: thread.providerThreadId,
+        cwd: thread.cwd,
+      });
+    }
+    threadGoals.set(threadId, null);
+    const latest = store.getThread(threadId);
+    if (latest) {
+      latest.goal = null;
+      store.saveThread(latest);
+    }
+    bus.broadcast('thread_goal_cleared', { threadId });
+    return { ok: true };
+  }
+
   async function bootstrap() {
-    const [codex, models] = await Promise.all([
+    const [codex, models, cliSettings] = await Promise.all([
       Promise.resolve(provider.getStatus()).catch((err) => ({
         available: false,
         mode: 'unavailable',
         error: err?.message || String(err),
       })),
       Promise.resolve(provider.listModels()).catch(() => []),
+      getCliSettings(),
     ]);
 
     return {
       codex,
       models: Array.isArray(models) ? models : [],
+      cliSettings,
       projects: store.listProjects(),
       threads: store.listThreads({ includeArchived: true }),
       pendingApprovals: Array.from(pendingApprovals.values()),
@@ -248,6 +471,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     model = 'default',
     reasoningEffort = '',
     permissionMode = 'supervised',
+    serviceTier = null,
+    approvalsReviewer = null,
     workspaceMode = 'direct',
     initialPrompt,
     attachments = [],
@@ -266,6 +491,9 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     if (!VALID_WORKSPACE_MODES.has(resolvedWorkspaceMode)) {
       throw httpError(400, `Invalid workspaceMode: ${workspaceMode}`, 'INVALID_WORKSPACE_MODE');
     }
+
+    const resolvedServiceTier = normalizeOptionalServiceTier(serviceTier);
+    const resolvedApprovalsReviewer = normalizeOptionalApprovalsReviewer(approvalsReviewer);
 
     const threadId = randomUUID();
     let cwd = project.rootPath;
@@ -304,6 +532,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       model: typeof model === 'string' && model.trim() ? model.trim() : 'default',
       reasoningEffort: typeof reasoningEffort === 'string' ? reasoningEffort.trim() : '',
       permissionMode: resolvedPermissionMode,
+      serviceTier: resolvedServiceTier,
+      approvalsReviewer: resolvedApprovalsReviewer,
       workspaceMode: resolvedWorkspaceMode,
       cwd,
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
@@ -336,7 +566,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     const threadApprovals = Array.from(pendingApprovals.values()).filter(
       (a) => a.threadId === id
     );
-    return { thread, turns, pendingApprovals: threadApprovals };
+    const goal = threadGoals.has(id) ? threadGoals.get(id) : (thread.goal ?? null);
+    return { thread, turns, pendingApprovals: threadApprovals, goal };
   }
 
   function updateThread(id, patch = {}) {
@@ -386,6 +617,14 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       next.permissionMode = patch.permissionMode;
     }
 
+    if (patch.serviceTier !== undefined) {
+      next.serviceTier = normalizeOptionalServiceTier(patch.serviceTier);
+    }
+
+    if (patch.approvalsReviewer !== undefined) {
+      next.approvalsReviewer = normalizeOptionalApprovalsReviewer(patch.approvalsReviewer);
+    }
+
     next.updatedAt = Date.now();
     const updated = store.saveThread(next);
     bus.broadcast('thread_updated', { thread: updated });
@@ -426,12 +665,16 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       }
     }
 
+    threadGoals.delete(id);
     store.deleteThread(id);
     bus.broadcast('thread_deleted', { threadId: id });
     return { ok: true };
   }
 
-  async function startTurn(threadId, { prompt, skills, attachments, reviewTarget } = {}) {
+  async function startTurn(
+    threadId,
+    { prompt, skills, attachments, reviewTarget, serviceTier, approvalsReviewer } = {}
+  ) {
     const thread = store.getThread(threadId);
     if (!thread) {
       throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
@@ -465,6 +708,10 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     const nextThread = {
       ...thread,
+      ...(serviceTier !== undefined ? { serviceTier: normalizeOptionalServiceTier(serviceTier) } : {}),
+      ...(approvalsReviewer !== undefined
+        ? { approvalsReviewer: normalizeOptionalApprovalsReviewer(approvalsReviewer) }
+        : {}),
       title: thread.title === '新对话'
         ? deriveTitle(promptStr.trim() || `文件: ${normalizedAttachments[0]?.name || '附件'}`)
         : thread.title,
@@ -1485,6 +1732,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       model: thread.model || 'default',
       reasoningEffort: thread.reasoningEffort || '',
       permissionMode: thread.permissionMode || 'supervised',
+      serviceTier: thread.serviceTier ?? null,
+      approvalsReviewer: thread.approvalsReviewer ?? null,
       archived: false,
       status: 'idle',
       createdAt: now,
@@ -1526,6 +1775,11 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
   return {
     bootstrap,
+    getCliSettings,
+    setExperimentalFeature,
+    getThreadGoal,
+    setThreadGoal,
+    clearThreadGoal,
     browseDirectory,
     pickDirectory,
     pickFiles,

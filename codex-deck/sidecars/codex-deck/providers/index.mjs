@@ -44,6 +44,7 @@ export function createCodexProvider({
   let verifiedByRpc = false;
   let selectPromise = null;
   let shuttingDown = false;
+  let globalNotificationHandler = null;
 
   const resolveCodexHome = () => {
     if (env.CODEX_HOME) {
@@ -76,6 +77,9 @@ export function createCodexProvider({
         ...(rpcTimeoutMs !== undefined ? { rpcTimeoutMs } : {}),
         ...(initTimeoutMs !== undefined ? { initTimeoutMs } : {}),
       });
+    }
+    if (globalNotificationHandler && typeof appAdapter.setGlobalNotificationHandler === 'function') {
+      appAdapter.setGlobalNotificationHandler(globalNotificationHandler);
     }
     return appAdapter;
   };
@@ -221,6 +225,87 @@ export function createCodexProvider({
       } catch {
         return [];
       }
+    },
+
+    setGlobalNotificationHandler(fn) {
+      globalNotificationHandler = typeof fn === 'function' ? fn : null;
+      if (appAdapter && typeof appAdapter.setGlobalNotificationHandler === 'function') {
+        appAdapter.setGlobalNotificationHandler(globalNotificationHandler);
+      }
+    },
+
+    async readCliSettings() {
+      const bin = resolveBinary();
+      if (!bin && !customAppAdapter) {
+        return { config: null, permissionProfiles: [], experimentalFeatures: [] };
+      }
+      try {
+        const adapter = await selectAdapter();
+        if (typeof adapter.readCliSettings === 'function') {
+          return await adapter.readCliSettings();
+        }
+        return { config: null, permissionProfiles: [], experimentalFeatures: [] };
+      } catch {
+        return { config: null, permissionProfiles: [], experimentalFeatures: [] };
+      }
+    },
+
+    async setExperimentalFeature(name, enabled) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.setExperimentalFeature !== 'function') {
+        const err = new Error('当前兼容模式不支持动态切换实验特性');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.setExperimentalFeature(name, enabled);
+    },
+
+    async ensureProviderThread(params) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.ensureProviderThread !== 'function') {
+        const err = new Error('当前兼容模式不支持预创建会话线程');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.ensureProviderThread(params);
+    },
+
+    async getThreadGoal(params) {
+      const bin = resolveBinary();
+      if (!bin && !customAppAdapter) return null;
+      try {
+        const adapter = await selectAdapter();
+        if (typeof adapter.getThreadGoal === 'function') {
+          return await adapter.getThreadGoal(params);
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+
+    async setThreadGoal(params) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.setThreadGoal !== 'function') {
+        const err = new Error('当前兼容模式不支持持续目标模式 (Goals)');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.setThreadGoal(params);
+    },
+
+    async clearThreadGoal(params) {
+      const adapter = await selectAdapter();
+      if (typeof adapter.clearThreadGoal !== 'function') {
+        const err = new Error('当前兼容模式不支持持续目标模式 (Goals)');
+        err.statusCode = 501;
+        err.code = 'UNSUPPORTED';
+        throw err;
+      }
+      return adapter.clearThreadGoal(params);
     },
 
     async listSkills(params) {

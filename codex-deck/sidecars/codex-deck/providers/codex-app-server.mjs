@@ -608,15 +608,120 @@ export function normalizeAppServerRequest(msg) {
   }
 }
 
-function normalizeModelRecord(raw) {
+const VALID_APPROVALS_REVIEWERS = new Set(['user', 'auto_review', 'guardian_subagent']);
+
+function normalizeServiceTierOption(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeApprovalsReviewerOption(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return VALID_APPROVALS_REVIEWERS.has(trimmed) ? trimmed : null;
+}
+
+function sanitizeCliConfig(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const features = {};
+  if (raw.features && typeof raw.features === 'object' && !Array.isArray(raw.features)) {
+    for (const [k, v] of Object.entries(raw.features)) {
+      if (typeof v === 'boolean') {
+        features[k] = v;
+      }
+    }
+  }
+  const approvalPolicy =
+    typeof raw.approval_policy === 'string'
+      ? raw.approval_policy
+      : raw.approval_policy && typeof raw.approval_policy === 'object'
+        ? raw.approval_policy
+        : null;
+  return {
+    model: typeof raw.model === 'string' ? raw.model : null,
+    modelProvider: typeof raw.model_provider === 'string' ? raw.model_provider : null,
+    modelReasoningEffort: typeof raw.model_reasoning_effort === 'string' ? raw.model_reasoning_effort : null,
+    modelReasoningSummary: typeof raw.model_reasoning_summary === 'string' ? raw.model_reasoning_summary : null,
+    serviceTier: typeof raw.service_tier === 'string' ? raw.service_tier : null,
+    approvalPolicy,
+    approvalsReviewer: typeof raw.approvals_reviewer === 'string' ? raw.approvals_reviewer : null,
+    sandboxMode: typeof raw.sandbox_mode === 'string' ? raw.sandbox_mode : null,
+    webSearch: typeof raw.web_search === 'string' ? raw.web_search : null,
+    planModeReasoningEffort:
+      typeof raw.plan_mode_reasoning_effort === 'string' ? raw.plan_mode_reasoning_effort : null,
+    features,
+  };
+}
+
+function unwrapGoalResponse(res) {
+  if (!res || typeof res !== 'object') {
+    return null;
+  }
+  if ('goal' in res) {
+    return res.goal && typeof res.goal === 'object' ? res.goal : null;
+  }
+  if (
+    typeof res.objective === 'string' ||
+    typeof res.status === 'string' ||
+    typeof res.id === 'string'
+  ) {
+    return res;
+  }
+  return null;
+}
+
+export function normalizeModelRecord(raw) {
   const id = raw?.id ?? raw?.model ?? '';
   const model = raw?.model ?? raw?.id ?? '';
   const rawEfforts = Array.isArray(raw?.supportedReasoningEfforts)
     ? raw.supportedReasoningEfforts
     : [];
-  const supportedReasoningEfforts = rawEfforts
-    .map((entry) => (typeof entry === 'string' ? entry : entry?.reasoningEffort))
-    .filter((val) => typeof val === 'string' && val.length > 0);
+  const reasoningEffortOptions = rawEfforts
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return entry ? { effort: entry, description: '' } : null;
+      }
+      if (entry && typeof entry === 'object' && typeof entry.reasoningEffort === 'string' && entry.reasoningEffort) {
+        return {
+          effort: entry.reasoningEffort,
+          description: typeof entry.description === 'string' ? entry.description : '',
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+  const supportedReasoningEfforts = reasoningEffortOptions.map((opt) => opt.effort);
+
+  const rawServiceTiers = Array.isArray(raw?.serviceTiers) ? raw.serviceTiers : [];
+  const serviceTiers = rawServiceTiers
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const tierId = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!tierId) return null;
+      return {
+        id: tierId,
+        name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : tierId,
+        description: typeof entry.description === 'string' ? entry.description : '',
+      };
+    })
+    .filter(Boolean);
+
+  const defaultServiceTier =
+    typeof raw?.defaultServiceTier === 'string' && raw.defaultServiceTier.trim()
+      ? raw.defaultServiceTier.trim()
+      : null;
+
+  const additionalSpeedTiers = Array.isArray(raw?.additionalSpeedTiers)
+    ? raw.additionalSpeedTiers.filter((t) => typeof t === 'string' && t.length > 0)
+    : [];
+
+  const multiAgentVersion =
+    typeof raw?.multiAgentVersion === 'string' && raw.multiAgentVersion.trim()
+      ? raw.multiAgentVersion.trim()
+      : null;
 
   return {
     id,
@@ -626,6 +731,11 @@ function normalizeModelRecord(raw) {
     isDefault: Boolean(raw?.isDefault),
     defaultReasoningEffort: raw?.defaultReasoningEffort || '',
     supportedReasoningEfforts,
+    reasoningEffortOptions,
+    serviceTiers,
+    defaultServiceTier,
+    additionalSpeedTiers,
+    multiAgentVersion,
   };
 }
 
@@ -665,6 +775,11 @@ export class CodexAppServerAdapter {
     this.userAgent = null;
     this.codexHome = null;
     this._cachedVersion = null;
+    this._globalNotificationHandler = null;
+  }
+
+  setGlobalNotificationHandler(fn) {
+    this._globalNotificationHandler = typeof fn === 'function' ? fn : null;
   }
 
   async ensureReady() {
@@ -855,6 +970,18 @@ export class CodexAppServerAdapter {
   }
 
   _handleNotification(msg) {
+    if (msg.method === 'thread/goal/updated' || msg.method === 'thread/goal/cleared') {
+      try {
+        this._globalNotificationHandler?.({
+          method: msg.method,
+          params: msg.params ?? {},
+        });
+      } catch {
+        // Never allow listener exceptions to break stdout framing.
+      }
+      return;
+    }
+
     if (msg.method === 'serverRequest/resolved') {
       const reqId = msg.params?.requestId;
       if (reqId !== undefined && reqId !== null) {
@@ -1205,6 +1332,182 @@ export class CodexAppServerAdapter {
     }));
   }
 
+  async _ensureThreadLoaded(providerThreadId, cwd = null) {
+    if (!this._loadedThreads.has(providerThreadId)) {
+      await this._sendRequest('thread/resume', {
+        threadId: providerThreadId,
+        cwd: cwd || null,
+        excludeTurns: true,
+      });
+      this._loadedThreads.add(providerThreadId);
+    }
+  }
+
+  async ensureProviderThread({
+    cwd = null,
+    model = null,
+    permissionMode = 'supervised',
+    serviceTier = null,
+    approvalsReviewer = null,
+  } = {}) {
+    await this.ensureReady();
+    const { sandboxMode, approvalPolicy } = mapPermissionMode(permissionMode);
+    const resolvedModel = model && model !== 'default' ? model : null;
+    const resolvedServiceTier = normalizeServiceTierOption(serviceTier);
+    const resolvedApprovalsReviewer = normalizeApprovalsReviewerOption(approvalsReviewer);
+    const startRes = await this._sendRequest('thread/start', {
+      model: resolvedModel,
+      cwd: cwd || null,
+      approvalPolicy,
+      sandbox: sandboxMode,
+      ephemeral: false,
+      ...(resolvedServiceTier ? { serviceTier: resolvedServiceTier } : {}),
+      ...(resolvedApprovalsReviewer ? { approvalsReviewer: resolvedApprovalsReviewer } : {}),
+    });
+    const providerThreadId = startRes?.thread?.id;
+    if (!providerThreadId) {
+      throw new Error('codex app-server thread/start did not return thread.id');
+    }
+    this._loadedThreads.add(providerThreadId);
+    return { providerThreadId };
+  }
+
+  async _listExperimentalFeatures() {
+    const features = [];
+    let cursor = undefined;
+    for (let page = 0; page < 5; page += 1) {
+      const params = cursor ? { limit: 100, cursor } : { limit: 100 };
+      const res = await this._sendRequest('experimentalFeature/list', params);
+      const data = Array.isArray(res?.data) ? res.data : [];
+      for (const item of data) {
+        if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name) {
+          continue;
+        }
+        features.push({
+          name: item.name,
+          stage: typeof item.stage === 'string' ? item.stage : 'unknown',
+          enabled: Boolean(item.enabled),
+          displayName: typeof item.displayName === 'string' ? item.displayName : null,
+          description: typeof item.description === 'string' ? item.description : null,
+          announcement: typeof item.announcement === 'string' ? item.announcement : null,
+        });
+      }
+      if (!res?.nextCursor) {
+        break;
+      }
+      cursor = res.nextCursor;
+    }
+    return features;
+  }
+
+  async readCliSettings() {
+    await this.ensureReady();
+    const [configRes, profilesRes, featuresRes] = await Promise.allSettled([
+      this._sendRequest('config/read', { includeLayers: false }),
+      this._sendRequest('permissionProfile/list', {}),
+      this._listExperimentalFeatures(),
+    ]);
+
+    const config =
+      configRes.status === 'fulfilled'
+        ? sanitizeCliConfig(configRes.value?.config ?? configRes.value)
+        : null;
+
+    const rawProfiles =
+      profilesRes.status === 'fulfilled' && Array.isArray(profilesRes.value?.data)
+        ? profilesRes.value.data
+        : [];
+    const permissionProfiles = rawProfiles
+      .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && p.id)
+      .map((p) => ({
+        id: p.id,
+        description: typeof p.description === 'string' ? p.description : null,
+        allowed: Boolean(p.allowed),
+      }));
+
+    const experimentalFeatures = featuresRes.status === 'fulfilled' ? featuresRes.value : [];
+
+    return {
+      config,
+      permissionProfiles,
+      experimentalFeatures,
+      fetchedAt: Date.now(),
+    };
+  }
+
+  async setExperimentalFeature(name, enabled) {
+    if (typeof name !== 'string' || !name.trim()) {
+      const err = new Error('Feature name is required');
+      err.statusCode = 400;
+      err.code = 'INVALID_FEATURE_NAME';
+      throw err;
+    }
+    if (typeof enabled !== 'boolean') {
+      const err = new Error('Feature enabled flag must be a boolean');
+      err.statusCode = 400;
+      err.code = 'INVALID_FEATURE_ENABLED';
+      throw err;
+    }
+    await this.ensureReady();
+    const trimmed = name.trim();
+    await this._sendRequest('experimentalFeature/enablement/set', {
+      enablement: { [trimmed]: enabled },
+    });
+    return { ok: true, name: trimmed, enabled };
+  }
+
+  async getThreadGoal({ providerThreadId, cwd = null } = {}) {
+    if (!providerThreadId) {
+      return null;
+    }
+    await this.ensureReady();
+    await this._ensureThreadLoaded(providerThreadId, cwd);
+    const res = await this._sendRequest('thread/goal/get', { threadId: providerThreadId });
+    return unwrapGoalResponse(res);
+  }
+
+  async setThreadGoal({ providerThreadId, cwd = null, objective, status, tokenBudget } = {}) {
+    if (!providerThreadId) {
+      const err = new Error('providerThreadId is required to set a thread goal');
+      err.statusCode = 400;
+      err.code = 'MISSING_PROVIDER_THREAD_ID';
+      throw err;
+    }
+    await this.ensureReady();
+    await this._ensureThreadLoaded(providerThreadId, cwd);
+    const params = {
+      threadId: providerThreadId,
+      origin: 'user',
+    };
+    if (objective !== undefined) {
+      params.objective = objective;
+    }
+    if (status !== undefined) {
+      params.status = status;
+    }
+    if (tokenBudget !== undefined) {
+      params.tokenBudget = tokenBudget;
+    }
+    const res = await this._sendRequest('thread/goal/set', params);
+    return unwrapGoalResponse(res);
+  }
+
+  async clearThreadGoal({ providerThreadId, cwd = null } = {}) {
+    if (!providerThreadId) {
+      const err = new Error('providerThreadId is required to clear a thread goal');
+      err.statusCode = 400;
+      err.code = 'MISSING_PROVIDER_THREAD_ID';
+      throw err;
+    }
+    await this.ensureReady();
+    await this._ensureThreadLoaded(providerThreadId, cwd);
+    await this._sendRequest('thread/goal/clear', {
+      threadId: providerThreadId,
+      origin: 'user',
+    });
+    return { ok: true };
+  }
+
   async compactThread({ thread }) {
     await this.ensureReady();
     const providerThreadId = thread?.providerThreadId;
@@ -1213,14 +1516,7 @@ export class CodexAppServerAdapter {
       err.statusCode = 400;
       throw err;
     }
-    if (!this._loadedThreads.has(providerThreadId)) {
-      await this._sendRequest('thread/resume', {
-        threadId: providerThreadId,
-        cwd: thread.cwd || null,
-        excludeTurns: true,
-      });
-      this._loadedThreads.add(providerThreadId);
-    }
+    await this._ensureThreadLoaded(providerThreadId, thread.cwd || null);
     await this._sendRequest('thread/compact/start', { threadId: providerThreadId });
     return { ok: true };
   }
@@ -1244,14 +1540,7 @@ export class CodexAppServerAdapter {
       err.statusCode = 400;
       throw err;
     }
-    if (!this._loadedThreads.has(providerThreadId)) {
-      await this._sendRequest('thread/resume', {
-        threadId: providerThreadId,
-        cwd: thread.cwd || null,
-        excludeTurns: true,
-      });
-      this._loadedThreads.add(providerThreadId);
-    }
+    await this._ensureThreadLoaded(providerThreadId, thread.cwd || null);
 
     let resolvedBeforeTurnId = typeof beforeTurnId === 'string' && beforeTurnId.trim() ? beforeTurnId.trim() : null;
     if (!resolvedBeforeTurnId && typeof turnIndex === 'number' && turnIndex >= 0) {
@@ -1396,6 +1685,8 @@ export class CodexAppServerAdapter {
     const model = thread.model && thread.model !== 'default' ? thread.model : null;
     const effort = thread.reasoningEffort ? thread.reasoningEffort : null;
     const cwd = thread.cwd || null;
+    const serviceTier = normalizeServiceTierOption(thread.serviceTier);
+    const approvalsReviewer = normalizeApprovalsReviewerOption(thread.approvalsReviewer);
 
     let providerThreadId = thread.providerThreadId || null;
     if (!providerThreadId) {
@@ -1405,6 +1696,8 @@ export class CodexAppServerAdapter {
         approvalPolicy,
         sandbox: sandboxMode,
         ephemeral: false,
+        ...(serviceTier ? { serviceTier } : {}),
+        ...(approvalsReviewer ? { approvalsReviewer } : {}),
       });
       providerThreadId = startRes?.thread?.id;
       if (!providerThreadId) {
@@ -1420,6 +1713,8 @@ export class CodexAppServerAdapter {
         approvalPolicy,
         sandbox: sandboxMode,
         excludeTurns: true,
+        ...(serviceTier ? { serviceTier } : {}),
+        ...(approvalsReviewer ? { approvalsReviewer } : {}),
       });
       this._loadedThreads.add(providerThreadId);
     }
@@ -1470,6 +1765,8 @@ export class CodexAppServerAdapter {
           effort,
           approvalPolicy,
           sandboxPolicy,
+          ...(serviceTier ? { serviceTier } : {}),
+          ...(approvalsReviewer ? { approvalsReviewer } : {}),
         });
       }
     } catch (err) {

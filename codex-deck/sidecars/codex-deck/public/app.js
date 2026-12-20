@@ -14,13 +14,21 @@
     createAppStore,
     createEmptyDiffState,
     formatEffortLabel,
+    getGoalStatusMeta,
     getActivePendingApprovals,
     getActiveProject,
     getActiveThread,
     getActiveTurns,
     getPendingCountForThread,
     getThreadTelemetry,
+    getEffectiveDefaultModelSlug,
+    getReasoningEffortOptionsForModel,
     getSupportedEffortsForModel,
+    getEffectiveDefaultReasoningEffort,
+    getServiceTiersForModel,
+    getEffectiveDefaultServiceTier,
+    getEffectiveDefaultApprovalsReviewer,
+    getPermissionProfileStatus,
     groupTurnEvents,
     collapseTurnBlocks,
   } = global.CodexDeck;
@@ -48,6 +56,15 @@ let codexSkills = [];
 let customPrompts = [];
 let slashCommandsMeta = { cwd: '', fetchedAt: 0, loading: false, sources: null };
 let infoModal = null; // { title: string, items: Array<{ name, meta?, desc? }>, emptyText?: string } | null
+let goalModal = null; // { objective, tokenBudget, hasExisting, threadId, saving, error } | null
+const cliSettingsModal = {
+  open: false,
+  loading: false,
+  search: '',
+  filter: 'common', // 'common' | 'enabled' | 'all'
+  busyFeatures: new Set(),
+  error: '',
+};
 let revertTurnTarget = null; // { threadId, turnId, turnIndex, removedCount, prompt, attachments, mode: 'revert' | 'edit' } | null
 let archiveModalOpen = false;
 let selectedArchiveIds = new Set();
@@ -69,6 +86,8 @@ const FALLBACK_BUILTIN_SLASH_COMMANDS = [
   { name: 'review', usage: '/review [说明]', desc: '对当前仓库发起 Codex 代码审查', group: '内置命令', acceptsArgs: true },
   { name: 'model', usage: '/model [模型]', desc: '切换模型（无参数打开菜单）', group: '内置命令', acceptsArgs: true },
   { name: 'effort', usage: '/effort [强度]', desc: '切换推理深度（low/medium/high/xhigh/max/ultra）', group: '内置命令', acceptsArgs: true },
+  { name: 'goal', usage: '/goal [目标 | clear]', desc: '开启、编辑或清除当前对话的持续目标模式 (Goals)', group: '内置命令', acceptsArgs: true },
+  { name: 'settings', usage: '/settings', desc: '查看 Codex CLI 动态配置与切换实验特性开关', group: '内置命令', acceptsArgs: false },
   { name: 'permissions', usage: '/permissions [模式]', desc: '切换权限模式（supervised/read-only/workspace-write/full-access）', group: '内置命令', acceptsArgs: true },
   { name: 'diff', usage: '/diff', desc: '打开右侧「改动 Diff」面板', group: '内置命令', acceptsArgs: false },
   { name: 'status', usage: '/status', desc: '展开左侧状态栏并刷新状态', group: '内置命令', acceptsArgs: false },
@@ -314,7 +333,7 @@ function applySlashSelection(item, { executeImmediate = false } = {}) {
     void tryExecuteSlashCommand(`/${item.name}`);
     return;
   }
-  if (executeImmediate && (item.name === 'model' || item.name === 'effort' || item.name === 'permissions' || item.name === 'review')) {
+  if (executeImmediate && (item.name === 'model' || item.name === 'effort' || item.name === 'permissions' || item.name === 'review' || item.name === 'goal' || item.name === 'settings')) {
     els.composerInput.value = '';
     autoResizeTextarea();
     void tryExecuteSlashCommand(`/${item.name}`);
@@ -339,6 +358,8 @@ async function ensureActiveThreadForCommand(state) {
     projectId: project.id,
     model: state.draft.model || 'default',
     reasoningEffort: state.draft.reasoningEffort || '',
+    serviceTier: state.draft.serviceTier || null,
+    approvalsReviewer: state.draft.approvalsReviewer || null,
     permissionMode: state.draft.permissionMode || 'supervised',
     workspaceMode: worktreeEligible && state.draft.workspaceMode === 'worktree' ? 'worktree' : 'direct',
   });
@@ -629,6 +650,20 @@ async function tryExecuteSlashCommand(rawInput) {
       }
       return true;
 
+    case 'goal':
+      clearInput();
+      if (args && /^(clear|清除|off|stop|delete|remove)$/i.test(args)) {
+        await handleClearGoal();
+        return true;
+      }
+      openGoalModal(args);
+      return true;
+
+    case 'settings':
+      clearInput();
+      openCliSettingsModal();
+      return true;
+
     case 'help':
       clearInput();
       await loadSlashCommands({ forceReload: true });
@@ -868,6 +903,7 @@ const lastSig = {
   statusDock: '',
   topbar: '',
   diagnostic: '',
+  goalBanner: '',
   approvals: '',
   controls: '',
   actions: '',
@@ -1485,6 +1521,10 @@ const ICONS = {
   file: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.25h5l3 3v8.5A1.25 1.25 0 0 1 10.75 15h-6.5A1.25 1.25 0 0 1 3 13.75v-10.25A1.25 1.25 0 0 1 4.25 2.25z"/><path d="M9 2.25v3h3"/></svg>',
   image: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="10" rx="1.5"/><circle cx="5.75" cy="6.5" r="1"/><path d="M2.5 11l3.2-3 2.3 2 2.2-2.2 3.3 3.2"/></svg>',
   sideChat: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.75A1.5 1.5 0 0 1 4 2.25h8a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H7.25L4 13.5v-2.75H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
+  target: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.5"/><circle class="ui-fill" cx="8" cy="8" r="0.8"/></svg>',
+  settings: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"/><path d="M8 2.1v1.5M8 12.4v1.5M2.1 8h1.5M12.4 8h1.5M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/></svg>',
+  pause: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.75 4v8M10.25 4v8"/></svg>',
+  play: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path class="ui-fill" d="M5.5 3.75L12 8l-6.5 4.25z"/></svg>',
 };
 
 function mountShell() {
@@ -1498,6 +1538,7 @@ function mountShell() {
     <main class="main-pane">
       <header id="topbar" class="topbar"></header>
       <div id="diagnostic-banner" class="diagnostic-banner hidden"></div>
+      <div id="goal-banner" class="goal-banner hidden"></div>
       <div id="chat-scroll" class="chat-scroll">
         <div id="chat-content" class="chat-content"></div>
       </div>
@@ -1533,6 +1574,7 @@ function mountShell() {
     leftResizer: document.getElementById('left-sidebar-resizer'),
     topbar: document.getElementById('topbar'),
     diagnostic: document.getElementById('diagnostic-banner'),
+    goalBanner: document.getElementById('goal-banner'),
     chatScroll: document.getElementById('chat-scroll'),
     chatContent: document.getElementById('chat-content'),
     scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
@@ -2025,15 +2067,210 @@ async function runBootstrap({ forceReloadCommands = false } = {}) {
   }
 }
 
+async function syncThreadGoal(threadId) {
+  if (!threadId) return;
+  try {
+    const res = await api.getThreadGoal(threadId);
+    if (res && Object.prototype.hasOwnProperty.call(res, 'goal')) {
+      store.setThreadGoal(threadId, res.goal || null);
+    }
+  } catch {
+    // Non-fatal background sync
+  }
+}
+
 async function loadThreadDetail(threadId, { silent = false } = {}) {
   if (!threadId) return;
   try {
     const detail = await api.getThread(threadId);
     store.applyThreadDetail(detail);
+    const state = store.getState();
+    if (detail?.thread?.providerThreadId && state.codex?.mode === 'app-server') {
+      void syncThreadGoal(threadId);
+    }
   } catch (err) {
     if (!silent) {
       showToast(err?.message || '加载对话失败', 'error');
     }
+  }
+}
+
+function openGoalModal(initialObjective = '') {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  const existing = thread?.goal || null;
+  goalModal = {
+    objective: initialObjective || existing?.objective || '',
+    tokenBudget: existing && typeof existing.tokenBudget === 'number' ? String(existing.tokenBudget) : '',
+    hasExisting: Boolean(existing),
+    threadId: thread?.id || null,
+    saving: false,
+    error: '',
+  };
+  lastSig.modal = '';
+  store.notify(true);
+  requestAnimationFrame(() => {
+    const input = els.modalLayer?.querySelector('#goal-objective-input');
+    input?.focus();
+  });
+}
+
+async function handleSaveGoal() {
+  if (!goalModal || goalModal.saving) return;
+  const state = store.getState();
+  const objInput = els.modalLayer?.querySelector('#goal-objective-input');
+  const budgetInput = els.modalLayer?.querySelector('#goal-budget-input');
+  const objective = String(objInput ? objInput.value : goalModal.objective).trim();
+  const budgetRaw = String(budgetInput ? budgetInput.value : goalModal.tokenBudget).trim();
+  goalModal.objective = objective;
+  goalModal.tokenBudget = budgetRaw;
+
+  if (!objective) {
+    goalModal.error = '请输入持续目标内容';
+    lastSig.modal = '';
+    store.notify(true);
+    return;
+  }
+
+  let tokenBudget = null;
+  if (budgetRaw !== '') {
+    const num = Number(budgetRaw);
+    if (!Number.isFinite(num) || num < 0) {
+      goalModal.error = 'Token 预算需为非负数字（或留空表示不限）';
+      lastSig.modal = '';
+      store.notify(true);
+      return;
+    }
+    tokenBudget = Math.round(num);
+  }
+
+  goalModal.saving = true;
+  goalModal.error = '';
+  lastSig.modal = '';
+  store.notify(true);
+
+  try {
+    let targetThread = getActiveThread(state);
+    if (!targetThread) {
+      targetThread = await ensureActiveThreadForCommand(state);
+      if (!targetThread) {
+        if (goalModal) {
+          goalModal.saving = false;
+          lastSig.modal = '';
+          store.notify(true);
+        }
+        return;
+      }
+    }
+    const res = await api.setThreadGoal(targetThread.id, {
+      objective,
+      tokenBudget,
+      ...(goalModal.hasExisting ? {} : { status: 'active' }),
+    });
+    store.setThreadGoal(targetThread.id, res?.goal || null);
+    goalModal = null;
+    lastSig.modal = '';
+    lastSig.goalBanner = '';
+    lastSig.topbar = '';
+    store.notify(true);
+    showToast('持续目标已保存', 'success');
+  } catch (err) {
+    if (goalModal) {
+      goalModal.saving = false;
+      goalModal.error = err?.message || '保存持续目标失败';
+      lastSig.modal = '';
+      store.notify(true);
+    }
+    showToast(err?.message || '保存持续目标失败', 'error');
+  }
+}
+
+async function handleToggleGoalPause() {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  const goal = thread?.goal;
+  if (!thread || !goal) return;
+  const nextStatus = goal.status === 'active' ? 'paused' : 'active';
+  try {
+    const res = await api.setThreadGoal(thread.id, { status: nextStatus });
+    store.setThreadGoal(thread.id, res?.goal || null);
+    showToast(nextStatus === 'paused' ? '已暂停持续目标' : '已恢复持续目标', 'success');
+  } catch (err) {
+    showToast(err?.message || '切换持续目标状态失败', 'error');
+  }
+}
+
+async function handleClearGoal() {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  if (!thread || !thread.goal) {
+    goalModal = null;
+    lastSig.modal = '';
+    store.notify(true);
+    return;
+  }
+  try {
+    await api.clearThreadGoal(thread.id);
+    store.setThreadGoal(thread.id, null);
+    goalModal = null;
+    lastSig.modal = '';
+    lastSig.goalBanner = '';
+    lastSig.topbar = '';
+    store.notify(true);
+    showToast('已清除持续目标');
+  } catch (err) {
+    showToast(err?.message || '清除持续目标失败', 'error');
+  }
+}
+
+async function refreshCliSettings({ silent = false } = {}) {
+  cliSettingsModal.loading = true;
+  cliSettingsModal.error = '';
+  lastSig.modal = '';
+  store.notify(true);
+  try {
+    const res = await api.getCliSettings();
+    store.applyCliSettings(res);
+    cliSettingsModal.loading = false;
+    lastSig.modal = '';
+    store.notify(true);
+  } catch (err) {
+    cliSettingsModal.loading = false;
+    cliSettingsModal.error = err?.message || '读取 Codex CLI 设置失败';
+    lastSig.modal = '';
+    store.notify(true);
+    if (!silent) showToast(cliSettingsModal.error, 'error');
+  }
+}
+
+function openCliSettingsModal() {
+  cliSettingsModal.open = true;
+  cliSettingsModal.error = '';
+  lastSig.modal = '';
+  store.notify(true);
+  void refreshCliSettings({ silent: true });
+}
+
+async function handleToggleCliFeature(name, currentEnabled) {
+  if (!name || cliSettingsModal.busyFeatures.has(name)) return;
+  const nextEnabled = !currentEnabled;
+  cliSettingsModal.busyFeatures.add(name);
+  cliSettingsModal.error = '';
+  lastSig.modal = '';
+  store.notify(true);
+  try {
+    const res = await api.setExperimentalFeature(name, nextEnabled);
+    if (res?.cliSettings) {
+      store.applyCliSettings(res.cliSettings);
+    }
+    showToast(`${name} 已${nextEnabled ? '开启' : '关闭'}`, 'success');
+  } catch (err) {
+    cliSettingsModal.error = err?.message || `切换 ${name} 失败`;
+    showToast(cliSettingsModal.error, 'error');
+  } finally {
+    cliSettingsModal.busyFeatures.delete(name);
+    lastSig.modal = '';
+    store.notify(true);
   }
 }
 
@@ -2186,7 +2423,10 @@ async function handleSendComposer() {
       renderComposerAttachments(state);
       autoResizeTextarea();
       autoScrollEnabled = true;
-      const res = await api.startTurn(activeThread.id, prompt, [], attachments);
+      const turnOpts = {};
+      if (activeThread.serviceTier) turnOpts.serviceTier = activeThread.serviceTier;
+      if (activeThread.approvalsReviewer) turnOpts.approvalsReviewer = activeThread.approvalsReviewer;
+      const res = await api.startTurn(activeThread.id, prompt, [], attachments, turnOpts);
       if (res?.turn) {
         store.upsertTurn(activeThread.id, res.turn);
       }
@@ -2216,6 +2456,8 @@ async function handleSendComposer() {
     projectId: activeProject.id,
     model: state.draft.model || 'default',
     reasoningEffort: state.draft.reasoningEffort || '',
+    serviceTier: state.draft.serviceTier || null,
+    approvalsReviewer: state.draft.approvalsReviewer || null,
     permissionMode: state.draft.permissionMode || 'supervised',
     workspaceMode: worktreeEligible && state.draft.workspaceMode === 'worktree' ? 'worktree' : 'direct',
     initialPrompt: prompt,
@@ -2405,9 +2647,10 @@ async function handleAddProjectSubmit(rootPath, name, errorEl, submitBtn) {
   }
 }
 
-async function handleControlChange({ model, reasoningEffort, permissionMode, workspaceMode, projectId }) {
+async function handleControlChange({ model, reasoningEffort, serviceTier, approvalsReviewer, permissionMode, workspaceMode, projectId }) {
   const state = store.getState();
   const thread = getActiveThread(state);
+  let prefsChanged = false;
 
   if (!thread) {
     if (projectId !== undefined) {
@@ -2419,19 +2662,40 @@ async function handleControlChange({ model, reasoningEffort, permissionMode, wor
     }
     if (model !== undefined) {
       state.draft.model = model;
+      prefsChanged = true;
       const supported = getSupportedEffortsForModel(state, model);
       if (state.draft.reasoningEffort && !supported.includes(state.draft.reasoningEffort)) {
         state.draft.reasoningEffort = '';
       }
+      const tiers = getServiceTiersForModel(state, model);
+      if (
+        state.draft.serviceTier
+        && state.draft.serviceTier !== 'default'
+        && !tiers.some((t) => t.id === state.draft.serviceTier)
+      ) {
+        state.draft.serviceTier = '';
+      }
     }
     if (reasoningEffort !== undefined) {
       state.draft.reasoningEffort = reasoningEffort;
+      prefsChanged = true;
+    }
+    if (serviceTier !== undefined) {
+      state.draft.serviceTier = serviceTier;
+      prefsChanged = true;
+    }
+    if (approvalsReviewer !== undefined) {
+      state.draft.approvalsReviewer = approvalsReviewer;
+      prefsChanged = true;
     }
     if (permissionMode !== undefined) {
       state.draft.permissionMode = permissionMode;
     }
     if (workspaceMode !== undefined) {
       state.draft.workspaceMode = workspaceMode;
+    }
+    if (prefsChanged) {
+      store.persistDraftPrefs?.();
     }
     store.notify(true);
     return;
@@ -2441,19 +2705,43 @@ async function handleControlChange({ model, reasoningEffort, permissionMode, wor
   if (model !== undefined) {
     patch.model = model;
     state.draft.model = model;
+    prefsChanged = true;
     const supported = getSupportedEffortsForModel(state, model);
     if (thread.reasoningEffort && !supported.includes(thread.reasoningEffort)) {
       patch.reasoningEffort = '';
       state.draft.reasoningEffort = '';
     }
+    const tiers = getServiceTiersForModel(state, model);
+    if (
+      thread.serviceTier
+      && thread.serviceTier !== 'default'
+      && !tiers.some((t) => t.id === thread.serviceTier)
+    ) {
+      patch.serviceTier = null;
+      state.draft.serviceTier = '';
+    }
   }
   if (reasoningEffort !== undefined) {
     patch.reasoningEffort = reasoningEffort;
     state.draft.reasoningEffort = reasoningEffort;
+    prefsChanged = true;
+  }
+  if (serviceTier !== undefined) {
+    patch.serviceTier = serviceTier || null;
+    state.draft.serviceTier = serviceTier || '';
+    prefsChanged = true;
+  }
+  if (approvalsReviewer !== undefined) {
+    patch.approvalsReviewer = approvalsReviewer || null;
+    state.draft.approvalsReviewer = approvalsReviewer || '';
+    prefsChanged = true;
   }
   if (permissionMode !== undefined) {
     patch.permissionMode = permissionMode;
     state.draft.permissionMode = permissionMode;
+  }
+  if (prefsChanged) {
+    store.persistDraftPrefs?.();
   }
 
   try {
@@ -2595,6 +2883,7 @@ function renderAll(state) {
   renderSidebarStatusDock(state);
   renderTopbar(state);
   renderDiagnosticBanner(state);
+  renderGoalBanner(state);
   scheduleChatRender(state);
   renderStickyApprovals(state);
   renderComposerControls(state);
@@ -2796,7 +3085,7 @@ function renderTopbar(state) {
     isRestarting,
     sideChatRunning,
     sseStatus: state.sseStatus,
-    thread: thread ? [thread.id, thread.title, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status] : null,
+    thread: thread ? [thread.id, thread.title, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status, thread.goal?.status || '', thread.goal?.objective || ''] : null,
     project: project ? [project.id, project.name] : null,
     draft: [state.draft.model, state.draft.permissionMode],
     codexMode: state.codex?.mode || '',
@@ -2849,12 +3138,86 @@ function renderTopbar(state) {
       ${!isNarrow && thread?.providerThreadId
         ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-resume" title="复制终端恢复命令: codex resume ${escapeHtml(thread.providerThreadId)}">${ICONS.terminal}<span>resume</span></button>`
         : ''}
+      <button type="button" class="btn btn-xs ${thread?.goal ? 'btn-ghost topbar-goal-btn has-goal is-' + escapeHtml(getGoalStatusMeta(thread.goal.status).tone) : 'btn-ghost topbar-goal-btn'}" data-action="open-goal-modal" title="${thread?.goal ? `持续目标（${getGoalStatusMeta(thread.goal.status).label}）：${escapeHtml(thread.goal.objective)}` : '开启持续目标模式 (/goal)'}" aria-label="持续目标">${ICONS.target}${isNarrow ? '' : '<span>持续目标</span>'}${thread?.goal && (thread.goal.status === 'active' || thread.goal.status === 'paused') ? `<span class="goal-status-dot is-${escapeHtml(getGoalStatusMeta(thread.goal.status).tone)}"></span>` : ''}</button>
       <button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'side' ? 'btn-primary' : 'btn-ghost'}" data-action="open-side-chat" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span>侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
       ${thread
         ? `<button type="button" class="btn btn-xs ${state.rightPanelOpen && state.rightPanelTab === 'diff' ? 'btn-primary' : 'btn-ghost'}" data-action="open-diff-tab" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
         : ''}
+      <button type="button" class="btn btn-ghost btn-icon" data-action="open-cli-settings" title="Codex CLI 设置 (/settings)" aria-label="Codex CLI 设置">${ICONS.settings}</button>
       <button type="button" class="btn btn-xs btn-ghost topbar-restart-btn ${isRestarting ? 'is-spinning' : ''}" data-action="restart-plugin" ${isRestarting ? 'disabled' : ''} title="一键重启（重启后台服务并重新加载最新界面）" aria-label="一键重启（重启后台服务并重新加载最新界面）">${ICONS.refresh}<span>${isRestarting ? '重启中' : '重启'}</span></button>
       <button type="button" class="btn btn-ghost btn-icon ${state.rightPanelOpen ? 'is-active-toggle' : ''}" data-action="toggle-right-panel" title="${state.rightPanelOpen ? '收起右侧栏' : '展开右侧栏（侧边聊天 / 改动）'}">${ICONS.panelRight}</button>
+    </div>
+  `;
+}
+
+function formatDurationCompact(totalSeconds) {
+  const sec = Math.max(0, Math.round(Number(totalSeconds || 0)));
+  if (sec < 60) return `${sec}s`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+function renderGoalBanner(state) {
+  if (!els?.goalBanner) return;
+  const thread = getActiveThread(state);
+  const goal = thread?.goal || null;
+  const sig = goal
+    ? JSON.stringify([
+        thread.id,
+        goal.objective,
+        goal.status,
+        goal.tokenBudget,
+        goal.tokensUsed,
+        goal.timeUsedSeconds,
+      ])
+    : 'hidden';
+  if (sig === lastSig.goalBanner) return;
+  lastSig.goalBanner = sig;
+
+  if (!goal) {
+    els.goalBanner.classList.add('hidden');
+    els.goalBanner.innerHTML = '';
+    return;
+  }
+
+  const meta = getGoalStatusMeta(goal.status);
+  const tokensUsed = Number(goal.tokensUsed || 0);
+  const hasBudget = typeof goal.tokenBudget === 'number' && goal.tokenBudget > 0;
+  const progressPct = hasBudget ? Math.min(100, Math.round((tokensUsed / goal.tokenBudget) * 100)) : 0;
+  const tokenText = hasBudget
+    ? `${formatCompactNumber(tokensUsed)} / ${formatCompactNumber(goal.tokenBudget)} tokens`
+    : `${formatCompactNumber(tokensUsed)} tokens`;
+  const timeText = formatDurationCompact(goal.timeUsedSeconds);
+  const canTogglePause = goal.status === 'active' || goal.status === 'paused';
+
+  els.goalBanner.classList.remove('hidden');
+  els.goalBanner.innerHTML = `
+    <div class="goal-banner-card is-${escapeHtml(meta.tone)}">
+      <div class="goal-banner-main">
+        <span class="goal-pill is-${escapeHtml(meta.tone)}">
+          <span class="goal-status-dot is-${escapeHtml(meta.tone)}"></span>
+          <span>${escapeHtml(meta.label)}</span>
+        </span>
+        <span class="goal-objective" title="${escapeHtml(goal.objective || '')}">${escapeHtml(goal.objective || '')}</span>
+      </div>
+      <div class="goal-banner-right">
+        <span class="goal-progress" title="已用 Token：${tokensUsed}${hasBudget ? ` / 预算 ${goal.tokenBudget}` : ''} · 已耗时 ${timeText}">
+          ${hasBudget
+            ? `<span class="goal-progress-bar"><span class="goal-progress-fill is-${escapeHtml(meta.tone)}" style="width:${progressPct}%;"></span></span>`
+            : ''}
+          <span class="goal-progress-text">${escapeHtml(tokenText)} · ${escapeHtml(timeText)}</span>
+        </span>
+        <div class="goal-actions">
+          ${canTogglePause
+            ? `<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-goal-pause" title="${goal.status === 'active' ? '暂停持续目标' : '恢复持续目标'}">${goal.status === 'active' ? `${ICONS.pause}<span>暂停</span>` : `${ICONS.play}<span>继续</span>`}</button>`
+            : ''}
+          <button type="button" class="btn btn-ghost btn-xs" data-action="open-goal-modal" title="编辑持续目标">编辑</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="clear-goal" title="清除持续目标">清除</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -3835,15 +4198,19 @@ function renderPopoverDropdown({ id, label, title, icon = '', items, selectedVal
       <div class="popover-menu ${align === 'right' ? 'is-align-right' : ''}" role="menu">
         ${items.map((item) => {
           const active = item.value === selectedValue;
+          const disabled = Boolean(item.disabled);
+          const itemTitle = item.title || item.desc || item.label || '';
           return `
             <button
               type="button"
               role="menuitemradio"
               aria-checked="${active ? 'true' : 'false'}"
-              class="popover-item ${active ? 'is-selected' : ''}"
+              class="popover-item ${active ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''}"
+              ${disabled ? 'disabled' : ''}
               data-action="select-dropdown-item"
               data-dropdown="${escapeHtml(id)}"
               data-value="${escapeHtml(item.value)}"
+              title="${escapeHtml(itemTitle)}"
             >
               <div class="popover-item-text">
                 <span class="popover-item-label">${escapeHtml(item.label)}</span>
@@ -3882,8 +4249,16 @@ function renderComposerControls(state) {
   const project = getActiveProject(state);
   const currentModel = thread ? (thread.model || 'default') : (state.draft.model || 'default');
   const currentEffort = thread ? (thread.reasoningEffort || '') : (state.draft.reasoningEffort || '');
+  const currentServiceTier = thread ? (thread.serviceTier || '') : (state.draft.serviceTier || '');
+  const currentReviewer = thread ? (thread.approvalsReviewer || '') : (state.draft.approvalsReviewer || '');
   const currentPermission = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
-  const efforts = getSupportedEffortsForModel(state, currentModel);
+  const effortOptions = getReasoningEffortOptionsForModel(state, currentModel);
+  const serviceTiers = getServiceTiersForModel(state, currentModel);
+  const effectiveDefaultSlug = getEffectiveDefaultModelSlug(state);
+  const effectiveDefaultEffort = getEffectiveDefaultReasoningEffort(state, currentModel);
+  const effectiveDefaultTier = getEffectiveDefaultServiceTier(state, currentModel);
+  const effectiveDefaultReviewer = getEffectiveDefaultApprovalsReviewer(state);
+  const codexMode = state.codex?.mode || '';
   const wt = canUseWorktree(project);
 
   const sig = JSON.stringify({
@@ -3892,9 +4267,24 @@ function renderComposerControls(state) {
     worktreeBranch: thread?.worktreeBranch || '',
     projectId: project?.id || null,
     projects: state.projects.map((p) => [p.id, p.name, p.isGitRepo, p.hasCommits]),
-    models: state.models.map((m) => [m.id, m.model, m.displayName, m.isDefault, m.defaultReasoningEffort, m.supportedReasoningEfforts]),
+    models: state.models.map((m) => [
+      m.id,
+      m.model,
+      m.displayName,
+      m.isDefault,
+      m.defaultReasoningEffort,
+      m.supportedReasoningEfforts,
+      m.reasoningEffortOptions,
+      m.serviceTiers,
+      m.defaultServiceTier,
+    ]),
+    cliConfig: state.cliSettings?.config || null,
+    permissionProfiles: state.cliSettings?.permissionProfiles || [],
+    codexMode,
     currentModel,
     currentEffort,
+    currentServiceTier,
+    currentReviewer,
     currentPermission,
     wt,
     openDropdown: state.openDropdown,
@@ -3903,15 +4293,25 @@ function renderComposerControls(state) {
   if (sig === lastSig.controls) return;
   lastSig.controls = sig;
 
-  const defaultModelObj = state.models.find((m) => m.isDefault) || state.models[0] || null;
-  const selectedModelRecord = state.models.find((m) => (m.model || m.id) === currentModel)
-    || defaultModelObj;
+  const defaultModelObj = (effectiveDefaultSlug
+    ? state.models.find((m) => (m.model || m.id) === effectiveDefaultSlug)
+    : null)
+    || state.models.find((m) => m.isDefault)
+    || state.models[0]
+    || null;
+  const selectedModelRecord = currentModel === 'default'
+    ? defaultModelObj
+    : (state.models.find((m) => (m.model || m.id) === currentModel) || defaultModelObj);
 
+  const defaultModelDisplay = defaultModelObj?.displayName || defaultModelObj?.model || effectiveDefaultSlug || 'CLI 默认';
+  const cfgModelRaw = state.cliSettings?.config?.model || '';
   const modelItems = [
     {
       value: 'default',
-      label: defaultModelObj ? `${defaultModelObj.displayName || defaultModelObj.model}` : '默认模型',
-      desc: defaultModelObj ? `系统默认 · ${defaultModelObj.model}` : '跟随 ~/.codex 默认配置',
+      label: `默认 (${defaultModelDisplay})`,
+      desc: cfgModelRaw
+        ? `跟随 Codex CLI 配置 · ${cfgModelRaw}`
+        : (defaultModelObj ? `系统默认 · ${defaultModelObj.model}` : '跟随 ~/.codex 默认配置'),
     },
     ...state.models.map((m) => {
       const val = m.model || m.id;
@@ -3923,28 +4323,140 @@ function renderComposerControls(state) {
     }),
   ];
   const modelTriggerLabel = currentModel === 'default'
-    ? (defaultModelObj?.displayName || defaultModelObj?.model || '默认模型')
+    ? `默认 · ${defaultModelDisplay}`
     : (selectedModelRecord?.displayName || currentModel);
 
-  const defaultEff = selectedModelRecord?.defaultReasoningEffort || 'low';
+  const defaultEffDisplay = effectiveDefaultEffort || 'auto';
   const effortItems = [
-    { value: '', label: `默认 (${defaultEff})`, desc: '使用所选模型的默认推理强度' },
-    ...efforts.map((eff) => ({
-      value: eff,
-      label: formatEffortLabel(eff),
-      desc: '',
+    {
+      value: '',
+      label: `默认 (${defaultEffDisplay})`,
+      desc: state.cliSettings?.config?.modelReasoningEffort
+        ? `跟随 Codex CLI 配置 (model_reasoning_effort = ${defaultEffDisplay})`
+        : '使用所选模型的默认推理强度',
+    },
+    ...effortOptions.map((opt) => ({
+      value: opt.effort,
+      label: formatEffortLabel(opt.effort),
+      desc: opt.description || '',
+      title: opt.description || formatEffortLabel(opt.effort),
     })),
   ];
+  if (currentEffort && !effortOptions.some((o) => o.effort === currentEffort)) {
+    effortItems.push({
+      value: currentEffort,
+      label: formatEffortLabel(currentEffort),
+      desc: '当前会话自定义值',
+    });
+  }
   const effortTriggerLabel = currentEffort
     ? formatEffortLabel(currentEffort).replace(/\s*\([^)]+\)/, '')
-    : `推理 · ${defaultEff}`;
+    : `推理 · ${defaultEffDisplay}`;
+
+  // Dynamic Service Tier selector (only rendered when current model advertises tiers)
+  let serviceTierCtrlHtml = '';
+  if (serviceTiers.length > 0) {
+    const tierById = new Map(serviceTiers.map((t) => [t.id, t]));
+    const defaultTierLabel = effectiveDefaultTier
+      ? (tierById.get(effectiveDefaultTier)?.name || effectiveDefaultTier)
+      : '标准';
+    const tierItems = [
+      {
+        value: '',
+        label: `默认 (${defaultTierLabel})`,
+        desc: state.cliSettings?.config?.serviceTier
+          ? `跟随 Codex CLI 配置 (${state.cliSettings.config.serviceTier})`
+          : '使用模型默认速率档位',
+      },
+    ];
+    if (!tierById.has('default')) {
+      tierItems.push({
+        value: 'default',
+        label: '标准 (default)',
+        desc: '标准请求速率与额度消耗',
+      });
+    }
+    for (const tier of serviceTiers) {
+      tierItems.push({
+        value: tier.id,
+        label: tier.name === tier.id ? tier.id : `${tier.name} (${tier.id})`,
+        desc: tier.description || '',
+        title: tier.description ? `${tier.name} — ${tier.description}` : tier.name,
+      });
+    }
+    if (currentServiceTier && currentServiceTier !== 'default' && !tierById.has(currentServiceTier)) {
+      tierItems.push({
+        value: currentServiceTier,
+        label: currentServiceTier,
+        desc: '当前会话自定义速率档位',
+      });
+    }
+    const tierTriggerLabel = currentServiceTier
+      ? `速率 · ${currentServiceTier === 'default' ? '标准' : (tierById.get(currentServiceTier)?.name || currentServiceTier)}`
+      : `速率 · ${defaultTierLabel}`;
+    serviceTierCtrlHtml = renderPopoverDropdown({
+      id: 'serviceTier',
+      label: tierTriggerLabel,
+      title: '切换模型速率档位 (service_tier)',
+      items: tierItems,
+      selectedValue: currentServiceTier,
+      isOpen: state.openDropdown === 'serviceTier',
+    });
+  }
+
+  // Dynamic Approvals Reviewer selector (app-server mode only)
+  let reviewerCtrlHtml = '';
+  if (codexMode === 'app-server') {
+    const reviewerLabels = {
+      user: '手动审批',
+      auto_review: '自动审查',
+      guardian_subagent: '守护代理',
+    };
+    const defaultRevDisplay = effectiveDefaultReviewer
+      ? (reviewerLabels[effectiveDefaultReviewer] || effectiveDefaultReviewer)
+      : '手动审批';
+    const reviewerItems = [
+      {
+        value: '',
+        label: `默认 (${effectiveDefaultReviewer || 'user'})`,
+        desc: effectiveDefaultReviewer
+          ? `跟随 Codex CLI 配置 (${effectiveDefaultReviewer})`
+          : '跟随 Codex CLI 默认审批审查方式',
+      },
+      { value: 'user', label: '手动审批 (user)', desc: '命令与文件变更由你亲自确认' },
+      { value: 'auto_review', label: '自动审查 (auto_review)', desc: '由 Codex 自动评估风险并放行安全操作' },
+      { value: 'guardian_subagent', label: '守护代理 (guardian_subagent)', desc: '由独立审查子代理判断审批请求' },
+    ];
+    if (currentReviewer && !reviewerLabels[currentReviewer]) {
+      reviewerItems.push({ value: currentReviewer, label: currentReviewer, desc: '当前会话自定义值' });
+    }
+    const reviewerTriggerLabel = currentReviewer
+      ? `审查 · ${reviewerLabels[currentReviewer] || currentReviewer}`
+      : `审查 · ${defaultRevDisplay}`;
+    reviewerCtrlHtml = renderPopoverDropdown({
+      id: 'approvalsReviewer',
+      label: reviewerTriggerLabel,
+      title: '切换审批审查方式 (approvals_reviewer)',
+      items: reviewerItems,
+      selectedValue: currentReviewer,
+      isOpen: state.openDropdown === 'approvalsReviewer',
+      align: 'right',
+    });
+  }
 
   const permObj = PERMISSION_MODES.find((p) => p.value === currentPermission) || PERMISSION_MODES[0];
-  const permissionItems = PERMISSION_MODES.map((pm) => ({
-    value: pm.value,
-    label: pm.label,
-    desc: pm.desc || '',
-  }));
+  const permissionItems = PERMISSION_MODES.map((pm) => {
+    const status = getPermissionProfileStatus(state, pm.value);
+    const disallowed = !status.allowed;
+    return {
+      value: pm.value,
+      label: disallowed ? `${pm.label}（策略禁用）` : pm.label,
+      desc: disallowed
+        ? (status.description || '当前 Codex CLI 策略禁止使用该权限档案')
+        : (status.description || pm.desc || ''),
+      disabled: disallowed,
+    };
+  });
 
   let projectCtrlHtml = '';
   if (!thread && state.projects.length > 0) {
@@ -4005,6 +4517,7 @@ function renderComposerControls(state) {
       selectedValue: currentEffort,
       isOpen: state.openDropdown === 'effort',
     })}
+    ${serviceTierCtrlHtml}
     ${renderPopoverDropdown({
       id: 'permission',
       label: permObj.shortLabel || permObj.label,
@@ -4014,6 +4527,7 @@ function renderComposerControls(state) {
       isOpen: state.openDropdown === 'permission',
       align: 'right',
     })}
+    ${reviewerCtrlHtml}
     ${worktreeCtrlHtml}
   `;
 }
@@ -4517,9 +5031,112 @@ function renderDiffDrawer(state) {
   `;
 }
 
+function isCommonCliFeature(feat) {
+  if (!feat) return false;
+  const stage = String(feat.stage || '').toLowerCase();
+  const name = String(feat.name || '').toLowerCase();
+  return Boolean(
+    feat.displayName
+    || stage === 'beta'
+    || stage === 'experimental'
+    || name === 'goals'
+    || name === 'fast_mode'
+    || name === 'memories',
+  );
+}
+
+function getFilteredCliFeatures(state) {
+  const all = Array.isArray(state.cliSettings?.experimentalFeatures)
+    ? state.cliSettings.experimentalFeatures
+    : [];
+  const q = cliSettingsModal.search.trim().toLowerCase();
+  const filter = cliSettingsModal.filter || 'common';
+  return all.filter((feat) => {
+    if (filter === 'common' && !isCommonCliFeature(feat)) return false;
+    if (filter === 'enabled' && !feat.enabled) return false;
+    if (!q) return true;
+    return String(feat.name || '').toLowerCase().includes(q)
+      || String(feat.displayName || '').toLowerCase().includes(q)
+      || String(feat.description || '').toLowerCase().includes(q)
+      || String(feat.stage || '').toLowerCase().includes(q);
+  });
+}
+
+function renderCliFeatureRowsHtml(state) {
+  const list = getFilteredCliFeatures(state);
+  if (list.length === 0) {
+    return '<div class="drawer-empty">当前筛选条件下没有匹配的特性开关</div>';
+  }
+  return list.map((feat) => {
+    const busy = cliSettingsModal.busyFeatures.has(feat.name);
+    const enabled = Boolean(feat.enabled);
+    const title = feat.displayName || feat.name;
+    const stageLabel = feat.stage || 'feature';
+    return `
+      <div class="cli-feature-row">
+        <div class="cli-feature-main">
+          <div class="cli-feature-head">
+            <span class="cli-feature-title">${escapeHtml(title)}</span>
+            ${feat.displayName ? `<code class="cli-feature-name">${escapeHtml(feat.name)}</code>` : ''}
+            <span class="badge badge-neutral">${escapeHtml(stageLabel)}</span>
+          </div>
+          ${feat.description ? `<div class="cli-feature-desc">${escapeHtml(feat.description)}</div>` : ''}
+          ${feat.announcement ? `<div class="cli-feature-note">${escapeHtml(feat.announcement)}</div>` : ''}
+        </div>
+        <button
+          type="button"
+          class="cli-switch ${enabled ? 'is-on' : ''} ${busy ? 'is-busy' : ''}"
+          role="switch"
+          aria-checked="${enabled ? 'true' : 'false'}"
+          aria-label="切换 ${escapeHtml(feat.name)}"
+          data-action="toggle-cli-feature"
+          data-feature-name="${escapeHtml(feat.name)}"
+          data-feature-enabled="${enabled ? '1' : '0'}"
+          ${busy ? 'disabled' : ''}
+        >
+          <span class="cli-switch-thumb"></span>
+        </button>
+      </div>
+    `;
+  }).join('');
+}
+
+function updateCliFeatureListDom(state) {
+  const listEl = els.modalLayer?.querySelector('#cli-feature-list');
+  if (listEl) {
+    listEl.innerHTML = renderCliFeatureRowsHtml(state);
+  }
+}
+
+function formatConfigValue(val) {
+  if (val === null || val === undefined || val === '') return '未设置';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
 function renderModalLayer(state) {
   const archivedThreads = state.threads.filter((t) => t.archived);
   const archivedIdsSig = archivedThreads.map((t) => `${t.id}:${t.title}:${selectedArchiveIds.has(t.id) ? 1 : 0}`).join(',');
+  const cliFeatures = Array.isArray(state.cliSettings?.experimentalFeatures)
+    ? state.cliSettings.experimentalFeatures
+    : [];
+  const cliSig = cliSettingsModal.open
+    ? JSON.stringify([
+        cliSettingsModal.loading,
+        cliSettingsModal.filter,
+        cliSettingsModal.error,
+        Array.from(cliSettingsModal.busyFeatures),
+        state.cliSettings?.fetchedAt || 0,
+        state.cliSettings?.config || null,
+        state.cliSettings?.permissionProfiles || [],
+        cliFeatures.map((f) => [f.name, Boolean(f.enabled)]),
+      ])
+    : '';
   const modalKey = state.addProjectModalOpen
     ? `add-proj:${state.codex?.codexHome || ''}:${folderBrowser.version}:${hostWorkspacePaths.join('|')}`
     : state.deleteThreadTarget
@@ -4527,14 +5144,18 @@ function renderModalLayer(state) {
       : restartConfirmOpen
         ? 'restart-confirm'
         : revertTurnTarget
-        ? `revert-turn:${revertTurnTarget.threadId}:${revertTurnTarget.turnId}:${revertTurnTarget.mode}`
-        : state.patchModal
-          ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
-          : archiveModalOpen
-            ? `archive:${archivedIdsSig}`
-            : infoModal
-              ? `info:${infoModal.title}:${infoModal.items.length}`
-              : 'none';
+          ? `revert-turn:${revertTurnTarget.threadId}:${revertTurnTarget.turnId}:${revertTurnTarget.mode}`
+          : goalModal
+            ? `goal:${goalModal.threadId || 'draft'}:${goalModal.hasExisting ? 1 : 0}:${goalModal.saving ? 1 : 0}:${goalModal.error}`
+            : cliSettingsModal.open
+              ? `cli-settings:${cliSig}`
+              : state.patchModal
+                ? `patch:${state.patchModal.branch}:${state.patchModal.patch.length}`
+                : archiveModalOpen
+                  ? `archive:${archivedIdsSig}`
+                  : infoModal
+                    ? `info:${infoModal.title}:${infoModal.items.length}`
+                    : 'none';
 
   if (modalKey === lastSig.modal) return;
   lastSig.modal = modalKey;
@@ -4703,6 +5324,135 @@ function renderModalLayer(state) {
         <div class="modal-footer">
           <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="confirm-revert-turn">${isEditMode ? '回退并编辑' : '确认回退'}</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (goalModal) {
+    const thread = getActiveThread(state);
+    const existing = thread?.goal || null;
+    const statusMeta = existing ? getGoalStatusMeta(existing.status) : null;
+    els.modalLayer.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="持续目标模式">
+        <div class="modal-header">
+          <div class="modal-header-title">
+            ${ICONS.target}
+            <h3>持续目标模式 (Goals)</h3>
+            ${statusMeta ? `<span class="goal-pill is-${escapeHtml(statusMeta.tone)}"><span class="goal-status-dot is-${escapeHtml(statusMeta.tone)}"></span><span>${escapeHtml(statusMeta.label)}</span></span>` : ''}
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">${ICONS.close}</button>
+        </div>
+        <p class="onboarding-sub">设定明确目标后，Codex 将持续推进直至完成、暂停、受阻或达到 Token 预算上限。${!thread ? '提交时将在当前项目自动创建新对话。' : ''}</p>
+        <form id="modal-goal-form" class="goal-form">
+          <div class="form-field">
+            <label for="goal-objective-input">持续目标描述</label>
+            <textarea id="goal-objective-input" class="goal-textarea" rows="3" placeholder="例如：修复所有失败的单元测试并确保构建通过，不要遗漏边界情况" ${goalModal.saving ? 'disabled' : ''}>${escapeHtml(goalModal.objective)}</textarea>
+          </div>
+          <div class="form-field">
+            <label for="goal-budget-input">Token 预算上限（可选）</label>
+            <input id="goal-budget-input" type="number" min="0" step="10000" class="text-input" value="${escapeHtml(goalModal.tokenBudget)}" placeholder="留空表示不限" ${goalModal.saving ? 'disabled' : ''}>
+          </div>
+          ${existing
+            ? `<div class="goal-modal-stats">已用 ${formatCompactNumber(existing.tokensUsed || 0)} tokens · 已耗时 ${escapeHtml(formatDurationCompact(existing.timeUsedSeconds || 0))}</div>`
+            : ''}
+          ${goalModal.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(goalModal.error)}</div>` : ''}
+          <div class="modal-footer goal-modal-footer">
+            <div>
+              ${goalModal.hasExisting
+                ? `<button type="button" class="btn btn-danger btn-xs" data-action="clear-goal" ${goalModal.saving ? 'disabled' : ''}>清除目标</button>`
+                : ''}
+            </div>
+            <div class="goal-modal-footer-right">
+              <button type="button" class="btn btn-xs" data-action="close-modal" ${goalModal.saving ? 'disabled' : ''}>取消</button>
+              <button type="submit" class="btn btn-primary btn-xs" ${goalModal.saving ? 'disabled' : ''}>${goalModal.saving ? '保存中...' : (goalModal.hasExisting ? '保存目标' : '开启持续模式')}</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+    return;
+  }
+
+  if (cliSettingsModal.open) {
+    const cfg = state.cliSettings?.config || {};
+    const profiles = Array.isArray(state.cliSettings?.permissionProfiles)
+      ? state.cliSettings.permissionProfiles
+      : [];
+    const commonCount = cliFeatures.filter(isCommonCliFeature).length;
+    const enabledCount = cliFeatures.filter((f) => f.enabled).length;
+    const configItems = [
+      { label: '默认模型', value: formatConfigValue(cfg.model) },
+      { label: '模型提供方', value: formatConfigValue(cfg.modelProvider) },
+      { label: '推理强度', value: formatConfigValue(cfg.modelReasoningEffort) },
+      { label: '推理摘要', value: formatConfigValue(cfg.modelReasoningSummary) },
+      { label: '速率档位', value: formatConfigValue(cfg.serviceTier) },
+      { label: '审批策略', value: formatConfigValue(cfg.approvalPolicy) },
+      { label: '审批审查', value: formatConfigValue(cfg.approvalsReviewer) },
+      { label: '沙盒模式', value: formatConfigValue(cfg.sandboxMode) },
+      { label: '联网搜索', value: formatConfigValue(cfg.webSearch) },
+      ...(cfg.planModeReasoningEffort ? [{ label: 'Plan 推理强度', value: formatConfigValue(cfg.planModeReasoningEffort) }] : []),
+    ];
+
+    els.modalLayer.innerHTML = `
+      <div class="modal-card is-wide is-cli-settings" role="dialog" aria-modal="true" aria-label="Codex CLI 设置">
+        <div class="modal-header">
+          <div class="modal-header-title">
+            ${ICONS.settings}
+            <h3>Codex CLI 设置（动态读取）</h3>
+          </div>
+          <div class="cli-settings-header-actions">
+            <button type="button" class="btn btn-ghost btn-icon ${cliSettingsModal.loading ? 'is-spinning' : ''}" data-action="refresh-cli-settings" ${cliSettingsModal.loading ? 'disabled' : ''} title="重新读取 Codex CLI 配置">${ICONS.refresh}</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modal" title="关闭">${ICONS.close}</button>
+          </div>
+        </div>
+        <div class="cli-settings-note">实时读取自 Codex CLI（config/read &amp; experimentalFeature/list），不会修改你的自定义模型配置。</div>
+        ${cliSettingsModal.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(cliSettingsModal.error)}</div>` : ''}
+        <div class="cli-settings-body">
+          <section class="cli-settings-section">
+            <div class="cli-section-title">当前生效配置 <code>config/read</code></div>
+            <div class="cli-config-grid">
+              ${configItems.map((it) => `
+                <div class="cli-config-item">
+                  <span class="cli-config-label">${escapeHtml(it.label)}</span>
+                  <span class="cli-config-value" title="${escapeHtml(it.value)}">${escapeHtml(it.value)}</span>
+                </div>
+              `).join('')}
+            </div>
+            ${profiles.length > 0
+              ? `
+                <div class="cli-profiles-row">
+                  <span class="cli-config-label">权限档案</span>
+                  <div class="cli-profiles-list">
+                    ${profiles.map((p) => {
+                      const allowed = p.allowed !== false;
+                      return `<span class="badge ${allowed ? 'badge-ok' : 'badge-warn'}" title="${escapeHtml(p.description || '')}">${escapeHtml(p.id)}${allowed ? '' : ' · 禁用'}</span>`;
+                    }).join('')}
+                  </div>
+                </div>
+              `
+              : ''}
+          </section>
+          <section class="cli-settings-section">
+            <div class="cli-section-title">特性开关 <code>experimentalFeature/list</code></div>
+            <div class="cli-features-toolbar">
+              <input id="cli-feature-search" type="search" class="text-input cli-feature-search" value="${escapeHtml(cliSettingsModal.search)}" placeholder="搜索特性名或说明..." autocomplete="off">
+              <div id="cli-feature-filters" class="cli-filter-pills">
+                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'common' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="common">Beta / 常用 (${commonCount})</button>
+                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'enabled' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="enabled">已开启 (${enabledCount})</button>
+                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'all' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="all">全部 (${cliFeatures.length})</button>
+              </div>
+            </div>
+            <div id="cli-feature-list" class="cli-feature-list">
+              ${cliSettingsModal.loading && cliFeatures.length === 0
+                ? '<div class="drawer-empty">正在读取 Codex CLI 特性开关...</div>'
+                : renderCliFeatureRowsHtml(state)}
+            </div>
+          </section>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-xs" data-action="close-modal">关闭</button>
         </div>
       </div>
     `;
@@ -5371,6 +6121,10 @@ function bindGlobalEvents() {
           void handleControlChange({ model: val });
         } else if (dd === 'effort') {
           void handleControlChange({ reasoningEffort: val });
+        } else if (dd === 'serviceTier') {
+          void handleControlChange({ serviceTier: val });
+        } else if (dd === 'approvalsReviewer') {
+          void handleControlChange({ approvalsReviewer: val });
         } else if (dd === 'permission') {
           void handleControlChange({ permissionMode: val });
         } else {
@@ -5450,11 +6204,41 @@ function bindGlobalEvents() {
         state.deleteThreadTarget = null;
         restartConfirmOpen = false;
         revertTurnTarget = null;
+        goalModal = null;
+        cliSettingsModal.open = false;
         state.patchModal = null;
         archiveModalOpen = false;
         infoModal = null;
         store.notify(true);
         break;
+      case 'open-goal-modal':
+        openGoalModal();
+        break;
+      case 'toggle-goal-pause':
+        void handleToggleGoalPause();
+        break;
+      case 'clear-goal':
+        void handleClearGoal();
+        break;
+      case 'open-cli-settings':
+        openCliSettingsModal();
+        break;
+      case 'refresh-cli-settings':
+        void refreshCliSettings();
+        break;
+      case 'set-cli-feature-filter': {
+        const nextFilter = actionEl.getAttribute('data-filter') || 'common';
+        cliSettingsModal.filter = nextFilter;
+        lastSig.modal = '';
+        store.notify(true);
+        break;
+      }
+      case 'toggle-cli-feature': {
+        const fname = actionEl.getAttribute('data-feature-name') || '';
+        const enabledNow = actionEl.getAttribute('data-feature-enabled') === '1';
+        void handleToggleCliFeature(fname, enabledNow);
+        break;
+      }
       case 'refresh-bootstrap':
         runBootstrap();
         break;
@@ -5940,6 +6724,22 @@ function bindGlobalEvents() {
         form.querySelector('#modal-project-error'),
         form.querySelector('#modal-project-submit'),
       );
+    } else if (form.id === 'modal-goal-form') {
+      ev.preventDefault();
+      void handleSaveGoal();
+    }
+  });
+
+  // Live filtering and draft tracking inside Goal & CLI Settings modals (preserves input focus)
+  on(els.modalLayer, 'input', (ev) => {
+    const target = ev.target;
+    if (target instanceof HTMLInputElement && target.id === 'cli-feature-search') {
+      cliSettingsModal.search = target.value;
+      updateCliFeatureListDom(store.getState());
+    } else if (target instanceof HTMLTextAreaElement && target.id === 'goal-objective-input' && goalModal) {
+      goalModal.objective = target.value;
+    } else if (target instanceof HTMLInputElement && target.id === 'goal-budget-input' && goalModal) {
+      goalModal.tokenBudget = target.value;
     }
   });
 
@@ -5953,11 +6753,25 @@ function bindGlobalEvents() {
       } else if (state.openDropdown) {
         state.openDropdown = null;
         store.notify(true);
-      } else if (state.addProjectModalOpen || state.deleteThreadTarget || restartConfirmOpen || state.patchModal || infoModal) {
+      } else if (
+        state.addProjectModalOpen
+        || state.deleteThreadTarget
+        || restartConfirmOpen
+        || revertTurnTarget
+        || goalModal
+        || cliSettingsModal.open
+        || state.patchModal
+        || archiveModalOpen
+        || infoModal
+      ) {
         state.addProjectModalOpen = false;
         state.deleteThreadTarget = null;
         restartConfirmOpen = false;
+        revertTurnTarget = null;
+        goalModal = null;
+        cliSettingsModal.open = false;
         state.patchModal = null;
+        archiveModalOpen = false;
         infoModal = null;
         store.notify(true);
       } else if (state.sidebarOpen) {
@@ -5992,6 +6806,8 @@ function bindGlobalEvents() {
       state.deleteThreadTarget = null;
       restartConfirmOpen = false;
       revertTurnTarget = null;
+      goalModal = null;
+      cliSettingsModal.open = false;
       state.patchModal = null;
       archiveModalOpen = false;
       infoModal = null;

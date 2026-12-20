@@ -18,6 +18,7 @@ import {
   CodexAppServerAdapter,
   normalizeAppServerNotification,
   normalizeAppServerRequest,
+  normalizeModelRecord,
 } from '../sidecars/codex-deck/providers/codex-app-server.mjs';
 import {
   CodexExecAdapter,
@@ -1419,4 +1420,308 @@ test('codex-app-server: _buildTurnInput maps localImage and mention attachments 
   assert.equal(input[2].type, 'text');
   assert.match(input[2].text, /看看这个图和配置/);
   assert.match(input[2].text, /config\.toml: \/tmp\/config\.toml/);
+});
+
+test('codex-app-server: normalizeModelRecord preserves reasoningEffortOptions, serviceTiers, and metadata', () => {
+  const model = normalizeModelRecord({
+    id: 'gpt-6.3-astra',
+    model: 'gpt-6.3-astra',
+    displayName: 'GPT 6.3 Astra',
+    description: 'Frontier model',
+    isDefault: true,
+    defaultReasoningEffort: 'high',
+    supportedReasoningEfforts: [
+      { reasoningEffort: 'low', description: 'Fastest' },
+      { reasoningEffort: 'high', description: 'Deep reasoning' },
+      'xhigh',
+    ],
+    serviceTiers: [
+      { id: 'default', name: 'Standard', description: 'Normal speed' },
+      { id: 'priority', name: 'Priority', description: 'Low latency' },
+    ],
+    defaultServiceTier: 'default',
+    additionalSpeedTiers: ['fast'],
+    multiAgentVersion: 'v2',
+  });
+
+  assert.deepEqual(model.supportedReasoningEfforts, ['low', 'high', 'xhigh']);
+  assert.deepEqual(model.reasoningEffortOptions, [
+    { effort: 'low', description: 'Fastest' },
+    { effort: 'high', description: 'Deep reasoning' },
+    { effort: 'xhigh', description: '' },
+  ]);
+  assert.deepEqual(model.serviceTiers, [
+    { id: 'default', name: 'Standard', description: 'Normal speed' },
+    { id: 'priority', name: 'Priority', description: 'Low latency' },
+  ]);
+  assert.equal(model.defaultServiceTier, 'default');
+  assert.deepEqual(model.additionalSpeedTiers, ['fast']);
+  assert.equal(model.multiAgentVersion, 'v2');
+});
+
+test('codex-app-server: readCliSettings, setExperimentalFeature, serviceTier/approvalsReviewer, and native Goals RPCs', async () => {
+  const root = makeTempDir();
+  const script = `
+    import readline from 'node:readline';
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    const recorded = [];
+    let currentGoal = null;
+
+    rl.on('line', (line) => {
+      const msg = JSON.parse(line);
+      if (msg.method) recorded.push({ method: msg.method, params: msg.params });
+
+      if (msg.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-deck/0.179.0', codexHome: '/mock' } });
+      } else if (msg.method === 'config/read') {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            config: {
+              model: 'gpt-6.3-astra',
+              model_provider: 'openai',
+              model_reasoning_effort: 'high',
+              model_reasoning_summary: 'auto',
+              service_tier: 'priority',
+              approval_policy: 'on-request',
+              approvals_reviewer: 'auto_review',
+              sandbox_mode: 'workspace-write',
+              web_search: 'cached',
+              plan_mode_reasoning_effort: 'xhigh',
+              features: { goals: true, fast_mode: false, ignored_non_bool: 'yes' },
+              api_key: 'sk-should-not-leak',
+              instructions: 'huge secret prompt',
+            },
+          },
+        });
+      } else if (msg.method === 'permissionProfile/list') {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            data: [
+              { id: 'default', description: 'Standard profile', allowed: true },
+              { id: 'strict', description: null, allowed: false },
+            ],
+          },
+        });
+      } else if (msg.method === 'experimentalFeature/list') {
+        if (!msg.params.cursor) {
+          send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              data: [{ name: 'goals', stage: 'beta', enabled: true, displayName: 'Goals', description: 'Persistent goals' }],
+              nextCursor: 'p2',
+            },
+          });
+        } else {
+          send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              data: [{ name: 'guardian', stage: 'experimental', enabled: false, displayName: 'Guardian' }],
+              nextCursor: null,
+            },
+          });
+        }
+      } else if (msg.method === 'experimentalFeature/enablement/set') {
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else if (msg.method === 'thread/start') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'pt_goal_1' } } });
+      } else if (msg.method === 'thread/resume') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: msg.params.threadId } } });
+      } else if (msg.method === 'turn/start') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'tu_goal_1', status: 'inProgress' } } });
+        send({
+          jsonrpc: '2.0',
+          method: 'item/completed',
+          params: {
+            threadId: msg.params.threadId,
+            item: { type: 'agentMessage', id: 'm1', text: JSON.stringify(recorded) },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: 'turn/completed',
+          params: { threadId: msg.params.threadId, turn: { id: 'tu_goal_1', status: 'completed' } },
+        });
+      } else if (msg.method === 'thread/goal/set') {
+        if (msg.params.origin !== 'user') {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'origin must be user' } });
+          return;
+        }
+        currentGoal = {
+          objective: msg.params.objective,
+          status: msg.params.status || 'active',
+          tokenBudget: msg.params.tokenBudget ?? null,
+        };
+        send({ jsonrpc: '2.0', id: msg.id, result: { goal: currentGoal } });
+        send({
+          jsonrpc: '2.0',
+          method: 'thread/goal/updated',
+          params: { threadId: msg.params.threadId, turnId: null, goal: currentGoal },
+        });
+      } else if (msg.method === 'thread/goal/get') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { goal: currentGoal } });
+      } else if (msg.method === 'thread/goal/clear') {
+        if (msg.params.origin !== 'user') {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'origin must be user' } });
+          return;
+        }
+        currentGoal = null;
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        send({
+          jsonrpc: '2.0',
+          method: 'thread/goal/cleared',
+          params: { threadId: msg.params.threadId },
+        });
+      }
+    });
+  `;
+
+  let provider;
+  try {
+    const mockBin = writeExecutableWrapper(root, 'codex', script);
+    provider = createCodexProvider({ binPath: mockBin, env: { PATH: '' } });
+
+    const notifications = [];
+    provider.setGlobalNotificationHandler((msg) => notifications.push(msg));
+
+    const settings = await provider.readCliSettings();
+    assert.deepEqual(settings.config, {
+      model: 'gpt-6.3-astra',
+      modelProvider: 'openai',
+      modelReasoningEffort: 'high',
+      modelReasoningSummary: 'auto',
+      serviceTier: 'priority',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandboxMode: 'workspace-write',
+      webSearch: 'cached',
+      planModeReasoningEffort: 'xhigh',
+      features: { goals: true, fast_mode: false },
+    });
+    assert.equal('api_key' in settings.config, false);
+    assert.equal('instructions' in settings.config, false);
+    assert.equal(settings.permissionProfiles.length, 2);
+    assert.equal(settings.permissionProfiles[0].id, 'default');
+    assert.equal(settings.permissionProfiles[0].allowed, true);
+    assert.equal(settings.experimentalFeatures.length, 2);
+    assert.deepEqual(settings.experimentalFeatures.map((f) => f.name), ['goals', 'guardian']);
+
+    const featRes = await provider.setExperimentalFeature('guardian', true);
+    assert.deepEqual(featRes, { ok: true, name: 'guardian', enabled: true });
+
+    // Goals on unloaded thread auto-resumes before calling thread/goal/set
+    const setGoalRes = await provider.setThreadGoal({
+      providerThreadId: 'pt_unloaded',
+      cwd: root,
+      objective: 'Keep all tests green',
+      status: 'active',
+      tokenBudget: 50000,
+    });
+    assert.deepEqual(setGoalRes, {
+      objective: 'Keep all tests green',
+      status: 'active',
+      tokenBudget: 50000,
+    });
+
+    const getGoalRes = await provider.getThreadGoal({ providerThreadId: 'pt_unloaded', cwd: root });
+    assert.deepEqual(getGoalRes, setGoalRes);
+
+    const clearRes = await provider.clearThreadGoal({ providerThreadId: 'pt_unloaded', cwd: root });
+    assert.deepEqual(clearRes, { ok: true });
+
+    for (let i = 0; i < 20 && notifications.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(notifications.length, 2);
+    assert.equal(notifications[0].method, 'thread/goal/updated');
+    assert.equal(notifications[0].params.threadId, 'pt_unloaded');
+    assert.equal(notifications[1].method, 'thread/goal/cleared');
+    assert.equal(notifications[1].params.threadId, 'pt_unloaded');
+
+    // ensureProviderThread + startTurn forward serviceTier & approvalsReviewer
+    const ensured = await provider.ensureProviderThread({
+      cwd: root,
+      model: 'gpt-6.3-astra',
+      permissionMode: 'workspace-write',
+      serviceTier: 'priority',
+      approvalsReviewer: 'auto_review',
+    });
+    assert.equal(ensured.providerThreadId, 'pt_goal_1');
+
+    const events = [];
+    const done = new Promise((resolve) => {
+      provider.startTurn({
+        thread: {
+          id: 'l_goal_1',
+          providerThreadId: ensured.providerThreadId,
+          model: 'gpt-6.3-astra',
+          reasoningEffort: 'high',
+          permissionMode: 'workspace-write',
+          serviceTier: 'priority',
+          approvalsReviewer: 'auto_review',
+          cwd: root,
+        },
+        turnId: 'lt_goal_1',
+        prompt: 'check',
+        onEvent: (ev) => events.push(ev),
+        onDone: (res) => resolve(res),
+      });
+    });
+    assert.deepEqual(await done, { status: 'completed' });
+    const trace = JSON.parse(events.find((e) => e.type === 'text_delta').text);
+    const threadStartCall = trace.find((c) => c.method === 'thread/start');
+    const turnStartCall = trace.find((c) => c.method === 'turn/start');
+    const resumeCall = trace.find((c) => c.method === 'thread/resume' && c.params.threadId === 'pt_unloaded');
+    const featCall = trace.find((c) => c.method === 'experimentalFeature/enablement/set');
+    assert.ok(resumeCall);
+    assert.deepEqual(featCall.params, { enablement: { guardian: true } });
+    assert.equal(threadStartCall.params.serviceTier, 'priority');
+    assert.equal(threadStartCall.params.approvalsReviewer, 'auto_review');
+    assert.equal(turnStartCall.params.serviceTier, 'priority');
+    assert.equal(turnStartCall.params.approvalsReviewer, 'auto_review');
+
+    await provider.shutdown();
+  } finally {
+    await provider?.shutdown().catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('codex-app-server: readCliSettings degrades gracefully when unsupported RPCs fail', async () => {
+  const root = makeTempDir();
+  const script = `
+    import readline from 'node:readline';
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    rl.on('line', (line) => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'old-codex/0.120.0', codexHome: '/mock' } });
+      } else if (msg.method === 'config/read') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { config: { model: 'gpt-5', sandbox_mode: 'read-only' } } });
+      } else if (msg.method === 'permissionProfile/list' || msg.method === 'experimentalFeature/list') {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+      }
+    });
+  `;
+  let provider;
+  try {
+    const mockBin = writeExecutableWrapper(root, 'codex', script);
+    provider = createCodexProvider({ binPath: mockBin, env: { PATH: '' } });
+    const settings = await provider.readCliSettings();
+    assert.equal(settings.config.model, 'gpt-5');
+    assert.equal(settings.config.sandboxMode, 'read-only');
+    assert.deepEqual(settings.permissionProfiles, []);
+    assert.deepEqual(settings.experimentalFeatures, []);
+    await provider.shutdown();
+  } finally {
+    await provider?.shutdown().catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  }
 });

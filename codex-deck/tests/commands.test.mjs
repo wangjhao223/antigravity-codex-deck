@@ -93,6 +93,8 @@ describe('commands dynamic discovery', () => {
       const catalog = await listSlashCommands({ provider: mockProvider, cwd: '' });
       assert.ok(catalog.builtin.some((c) => c.name === 'plugins'));
       assert.ok(catalog.builtin.some((c) => c.name === 'compact'));
+      assert.ok(catalog.builtin.some((c) => c.name === 'goal'));
+      assert.ok(catalog.builtin.some((c) => c.name === 'settings'));
       assert.equal(catalog.skills.length, 1);
       assert.equal(catalog.skills[0].pluginId, 'remote-ws@local');
       assert.equal(catalog.prompts.length, 1);
@@ -100,6 +102,8 @@ describe('commands dynamic discovery', () => {
 
       const fallbackBuiltins = getBuiltinCommands({ appServerSupported: false });
       assert.ok(!fallbackBuiltins.some((c) => c.name === 'compact'));
+      assert.ok(!fallbackBuiltins.some((c) => c.name === 'goal'));
+      assert.ok(!fallbackBuiltins.some((c) => c.name === 'settings'));
       assert.ok(fallbackBuiltins.some((c) => c.name === 'new'));
     } finally {
       rmSync(tmp, { recursive: true, force: true });

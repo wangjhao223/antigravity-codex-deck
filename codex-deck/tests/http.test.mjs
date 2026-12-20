@@ -77,10 +77,39 @@ function createMockOrchestrator() {
       return record('bootstrap', [], {
         codex: { available: true, mode: 'app-server' },
         models: [],
+        cliSettings: { config: null, permissionProfiles: [], experimentalFeatures: [] },
         projects: [],
         threads: [],
         pendingApprovals: [],
       });
+    },
+    async getCliSettings() {
+      return record('getCliSettings', [], {
+        config: { model: 'gpt-6.3-astra', serviceTier: 'priority', features: { goals: true } },
+        permissionProfiles: [{ id: 'default', description: 'Default', allowed: true }],
+        experimentalFeatures: [{ name: 'goals', stage: 'beta', enabled: true }],
+      });
+    },
+    async setExperimentalFeature(name, enabled) {
+      return record('setExperimentalFeature', [name, enabled], {
+        ok: true,
+        name,
+        enabled,
+        cliSettings: { config: null, permissionProfiles: [], experimentalFeatures: [] },
+      });
+    },
+    async getThreadGoal(id) {
+      return record('getThreadGoal', [id], {
+        goal: { objective: 'Keep green', status: 'active' },
+      });
+    },
+    async setThreadGoal(id, body) {
+      return record('setThreadGoal', [id, body], {
+        goal: { ...body, status: body.status || 'active' },
+      });
+    },
+    async clearThreadGoal(id) {
+      return record('clearThreadGoal', [id], { ok: true });
     },
     async addProject(body) {
       return record('addProject', [body], { id: 'proj-1', ...body });
@@ -542,6 +571,73 @@ describe('HTTP + SSE sidecar server', () => {
       headers: { 'x-sidecar-token': TOKEN },
     });
     assert.equal(cleanup.status, 200);
+  });
+
+  it('serves authenticated CLI settings and native Goals routes with validation', async () => {
+    const authHeaders = {
+      'x-sidecar-token': TOKEN,
+      'Content-Type': 'application/json',
+    };
+
+    const unauthSettings = await fetch(`${started.origin}/api/cli-settings`);
+    assert.equal(unauthSettings.status, 401);
+
+    const cliSettingsRes = await fetch(`${started.origin}/api/cli-settings`, { headers: authHeaders });
+    assert.equal(cliSettingsRes.status, 200);
+    const cliSettings = await cliSettingsRes.json();
+    assert.equal(cliSettings.config.model, 'gpt-6.3-astra');
+
+    const badFeature = await fetch(`${started.origin}/api/cli-settings/feature`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ name: 'goals', enabled: 'yes' }),
+    });
+    assert.equal(badFeature.status, 400);
+
+    const setFeature = await fetch(`${started.origin}/api/cli-settings/feature`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ name: 'goals', enabled: true }),
+    });
+    assert.equal(setFeature.status, 200);
+    assert.equal((await setFeature.json()).enabled, true);
+
+    const getGoalRes = await fetch(`${started.origin}/api/threads/thread-1/goal`, { headers: authHeaders });
+    assert.equal(getGoalRes.status, 200);
+    assert.equal((await getGoalRes.json()).goal.objective, 'Keep green');
+
+    const badGoal = await fetch(`${started.origin}/api/threads/thread-1/goal`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ tokenBudget: -5 }),
+    });
+    assert.equal(badGoal.status, 400);
+
+    const setGoalRes = await fetch(`${started.origin}/api/threads/thread-1/goal`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ objective: 'Finish migration', tokenBudget: 2000 }),
+    });
+    assert.equal(setGoalRes.status, 200);
+    assert.equal((await setGoalRes.json()).goal.objective, 'Finish migration');
+
+    const delGoalRes = await fetch(`${started.origin}/api/threads/thread-1/goal`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    assert.equal(delGoalRes.status, 200);
+    assert.equal((await delGoalRes.json()).ok, true);
+
+    // Confirm serviceTier & approvalsReviewer forward through create/update/turn routes
+    const createRes = await fetch(`${started.origin}/api/threads`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ projectId: 'p1', serviceTier: 'priority', approvalsReviewer: 'auto_review' }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdBody = await createRes.json();
+    assert.equal(createdBody.thread.serviceTier, 'priority');
+    assert.equal(createdBody.thread.approvalsReviewer, 'auto_review');
   });
 
   it('validates JSON bodies (400/413) and maps orchestrator error statusCodes cleanly', async () => {

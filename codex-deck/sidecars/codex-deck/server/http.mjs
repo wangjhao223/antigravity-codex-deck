@@ -244,6 +244,70 @@ const API_ROUTES = [
   },
   {
     method: 'GET',
+    pattern: /^\/api\/cli-settings$/,
+    status: 200,
+    handler: ({ orchestrator }) => orchestrator.getCliSettings(),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/cli-settings\/feature$/,
+    status: 200,
+    handler: async ({ req, orchestrator }) => {
+      const body = await readJsonBody(req);
+      if (typeof body?.name !== 'string' || !body.name.trim()) {
+        throw createHttpError(400, 'name must be a non-empty string', 'INVALID_FEATURE_NAME');
+      }
+      if (typeof body?.enabled !== 'boolean') {
+        throw createHttpError(400, 'enabled must be a boolean', 'INVALID_FEATURE_ENABLED');
+      }
+      return orchestrator.setExperimentalFeature(body.name.trim(), body.enabled);
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/threads\/([^/]+)\/goal$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.getThreadGoal(decodePathParam(match[1])),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/goal$/,
+    status: 200,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      const goalInput = {};
+      if (body.objective !== undefined) {
+        if (typeof body.objective !== 'string' || !body.objective.trim()) {
+          throw createHttpError(400, 'objective must be a non-empty string', 'INVALID_GOAL_OBJECTIVE');
+        }
+        goalInput.objective = body.objective.trim();
+      }
+      if (body.status !== undefined) {
+        if (typeof body.status !== 'string' || !body.status.trim()) {
+          throw createHttpError(400, 'status must be a non-empty string', 'INVALID_GOAL_STATUS');
+        }
+        goalInput.status = body.status.trim();
+      }
+      if (body.tokenBudget !== undefined) {
+        if (
+          body.tokenBudget !== null &&
+          (typeof body.tokenBudget !== 'number' || !Number.isFinite(body.tokenBudget) || body.tokenBudget < 0)
+        ) {
+          throw createHttpError(400, 'tokenBudget must be a non-negative number or null', 'INVALID_GOAL_BUDGET');
+        }
+        goalInput.tokenBudget = body.tokenBudget;
+      }
+      return orchestrator.setThreadGoal(decodePathParam(match[1]), goalInput);
+    },
+  },
+  {
+    method: 'DELETE',
+    pattern: /^\/api\/threads\/([^/]+)\/goal$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.clearThreadGoal(decodePathParam(match[1])),
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/events$/,
     sse: true,
     handler: ({ req, res, bus }) => {

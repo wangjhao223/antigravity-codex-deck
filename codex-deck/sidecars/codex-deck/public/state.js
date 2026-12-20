@@ -4,7 +4,11 @@
 ((global) => {
   'use strict';
 
+const COMPOSER_PREFS_STORAGE_KEY = 'codex_deck_composer_prefs';
+
 const VALID_EFFORT_LABELS = {
+  none: '无 (none)',
+  minimal: '极简 (minimal)',
   low: '低 (low)',
   medium: '中 (medium)',
   high: '高 (high)',
@@ -12,6 +16,51 @@ const VALID_EFFORT_LABELS = {
   max: '最大 (max)',
   ultra: '极限 (ultra)',
 };
+
+const GOAL_STATUS_META = {
+  active: { label: '持续进行中', tone: 'active' },
+  paused: { label: '已暂停', tone: 'paused' },
+  blocked: { label: '已受阻', tone: 'warn' },
+  usageLimited: { label: '额度受限', tone: 'warn' },
+  budgetLimited: { label: '预算已满', tone: 'warn' },
+  complete: { label: '已完成', tone: 'complete' },
+};
+
+function getGoalStatusMeta(status) {
+  return GOAL_STATUS_META[status] || { label: status || '未知状态', tone: 'paused' };
+}
+
+function normalizeCliSettings(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { config: null, permissionProfiles: [], experimentalFeatures: [] };
+  }
+  const source = raw.cliSettings && typeof raw.cliSettings === 'object' ? raw.cliSettings : raw;
+  return {
+    config: source.config && typeof source.config === 'object' ? source.config : null,
+    permissionProfiles: Array.isArray(source.permissionProfiles) ? source.permissionProfiles : [],
+    experimentalFeatures: Array.isArray(source.experimentalFeatures) ? source.experimentalFeatures : [],
+    ...(source.fetchedAt ? { fetchedAt: source.fetchedAt } : {}),
+  };
+}
+
+function loadComposerPrefs() {
+  try {
+    const raw = global.localStorage?.getItem(COMPOSER_PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveComposerPrefs(prefs) {
+  try {
+    global.localStorage?.setItem(COMPOSER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
 
 const PERMISSION_MODES = [
   { value: 'supervised', label: '受控审批', shortLabel: '受控审批', desc: '命令与文件写入前请求确认' },
@@ -28,12 +77,15 @@ function createAppStore() {
   /** @type {Set<Function>} */
   const listeners = new Set();
 
+  const savedPrefs = loadComposerPrefs();
+
   const state = {
     authError: null,
     sseStatus: 'connecting', // 'connecting' | 'connected' | 'reconnecting'
     loading: true,
     codex: null,
     models: [],
+    cliSettings: normalizeCliSettings(null),
     projects: [],
     threads: [],
     pendingApprovals: [],
@@ -46,8 +98,10 @@ function createAppStore() {
     sideChatsByThread: new Map(), // key (threadId | '__draft__') -> { threadId, status, turns, sideProviderThreadId, forkedFromProviderThreadId }
 
     draft: {
-      model: 'default',
-      reasoningEffort: '',
+      model: typeof savedPrefs.model === 'string' && savedPrefs.model ? savedPrefs.model : 'default',
+      reasoningEffort: typeof savedPrefs.reasoningEffort === 'string' ? savedPrefs.reasoningEffort : '',
+      serviceTier: typeof savedPrefs.serviceTier === 'string' ? savedPrefs.serviceTier : '',
+      approvalsReviewer: typeof savedPrefs.approvalsReviewer === 'string' ? savedPrefs.approvalsReviewer : '',
       permissionMode: 'supervised',
       workspaceMode: 'direct',
     },
@@ -124,12 +178,26 @@ function createAppStore() {
     },
 
     applyBootstrap(data) {
+      const prevGoals = new Map();
+      for (const t of state.threads) {
+        if (t?.id && t.goal !== undefined) {
+          prevGoals.set(t.id, t.goal);
+        }
+      }
       state.loading = false;
       state.authError = null;
       state.codex = data?.codex || null;
       state.models = Array.isArray(data?.models) ? data.models : [];
+      if (data?.cliSettings !== undefined) {
+        state.cliSettings = normalizeCliSettings(data.cliSettings);
+      }
       state.projects = Array.isArray(data?.projects) ? data.projects : [];
-      state.threads = sortThreads(Array.isArray(data?.threads) ? data.threads : []);
+      const incomingThreads = Array.isArray(data?.threads) ? data.threads : [];
+      state.threads = sortThreads(incomingThreads.map((t) => (
+        t && t.goal === undefined && prevGoals.has(t.id)
+          ? { ...t, goal: prevGoals.get(t.id) }
+          : t
+      )));
       state.pendingApprovals = Array.isArray(data?.pendingApprovals) ? data.pendingApprovals : [];
 
       if (state.activeThreadId && !state.threads.some((t) => t.id === state.activeThreadId)) {
@@ -199,6 +267,29 @@ function createAppStore() {
       emit();
     },
 
+    applyCliSettings(cliSettings) {
+      state.cliSettings = normalizeCliSettings(cliSettings);
+      emit();
+    },
+
+    setThreadGoal(threadId, goal) {
+      if (!threadId) return;
+      const normalized = goal && typeof goal === 'object' ? goal : null;
+      const thread = state.threads.find((t) => t.id === threadId);
+      if (!thread) return;
+      thread.goal = normalized;
+      emit();
+    },
+
+    persistDraftPrefs() {
+      saveComposerPrefs({
+        model: state.draft.model || 'default',
+        reasoningEffort: state.draft.reasoningEffort || '',
+        serviceTier: state.draft.serviceTier || '',
+        approvalsReviewer: state.draft.approvalsReviewer || '',
+      });
+    },
+
     upsertThread(thread) {
       if (!thread?.id) return;
       upsertThreadInList(state, thread);
@@ -253,6 +344,36 @@ function createAppStore() {
             state.activeProjectId = projects[0]?.id || null;
           }
           emit();
+          break;
+        }
+
+        case 'cli_settings_updated': {
+          state.cliSettings = normalizeCliSettings(payload?.cliSettings || payload);
+          emit();
+          break;
+        }
+
+        case 'thread_goal_updated': {
+          const { threadId, goal } = payload || {};
+          if (threadId) {
+            const thread = state.threads.find((t) => t.id === threadId);
+            if (thread) {
+              thread.goal = goal && typeof goal === 'object' ? goal : null;
+              emit();
+            }
+          }
+          break;
+        }
+
+        case 'thread_goal_cleared': {
+          const { threadId } = payload || {};
+          if (threadId) {
+            const thread = state.threads.find((t) => t.id === threadId);
+            if (thread) {
+              thread.goal = null;
+              emit();
+            }
+          }
           break;
         }
 
@@ -490,7 +611,10 @@ function sortThreads(threads) {
 function upsertThreadInList(state, thread) {
   const idx = state.threads.findIndex((t) => t.id === thread.id);
   if (idx >= 0) {
-    state.threads[idx] = thread;
+    const prev = state.threads[idx];
+    state.threads[idx] = thread.goal === undefined && prev?.goal !== undefined
+      ? { ...thread, goal: prev.goal }
+      : thread;
   } else {
     state.threads.unshift(thread);
   }
@@ -559,29 +683,131 @@ function canUseWorktree(project) {
   return { allowed: true, reason: '在独立 Git Worktree 分支中执行，避免与主分支冲突' };
 }
 
+function getEffectiveDefaultModelSlug(state) {
+  const models = state.models || [];
+  const cfgModel = state.cliSettings?.config?.model;
+  if (typeof cfgModel === 'string' && cfgModel.trim()) {
+    const matched = models.find((m) => m.model === cfgModel || m.id === cfgModel);
+    if (matched) return matched.model || matched.id || cfgModel.trim();
+  }
+  const flagged = models.find((m) => m.isDefault);
+  if (flagged) return flagged.model || flagged.id || '';
+  if (models[0]) return models[0].model || models[0].id || '';
+  return typeof cfgModel === 'string' ? cfgModel.trim() : '';
+}
+
 function getModelRecord(state, modelSlug) {
   const models = state.models || [];
   if (!models.length) return null;
   if (!modelSlug || modelSlug === 'default') {
+    const effectiveSlug = getEffectiveDefaultModelSlug(state);
+    if (effectiveSlug) {
+      const byEffective = models.find((m) => m.model === effectiveSlug || m.id === effectiveSlug);
+      if (byEffective) return byEffective;
+    }
     return models.find((m) => m.isDefault) || models[0];
   }
   return models.find((m) => m.model === modelSlug || m.id === modelSlug) || null;
 }
 
-function getSupportedEffortsForModel(state, modelSlug) {
+function getReasoningEffortOptionsForModel(state, modelSlug) {
   const record = getModelRecord(state, modelSlug);
-  const rawList = record?.supportedReasoningEfforts;
-  if (Array.isArray(rawList) && rawList.length > 0) {
-    const out = [];
-    for (const item of rawList) {
-      const value = typeof item === 'string' ? item : item?.reasoningEffort;
-      if (value && !out.includes(value)) {
-        out.push(value);
+  const out = [];
+  const seen = new Set();
+
+  if (Array.isArray(record?.reasoningEffortOptions) && record.reasoningEffortOptions.length > 0) {
+    for (const item of record.reasoningEffortOptions) {
+      const effort = typeof item === 'string' ? item : item?.effort;
+      if (effort && !seen.has(effort)) {
+        seen.add(effort);
+        out.push({
+          effort,
+          description: typeof item?.description === 'string' ? item.description : '',
+        });
       }
     }
     if (out.length > 0) return out;
   }
-  return ['low', 'medium', 'high', 'xhigh'];
+
+  const rawList = record?.supportedReasoningEfforts;
+  if (Array.isArray(rawList) && rawList.length > 0) {
+    for (const item of rawList) {
+      const effort = typeof item === 'string' ? item : item?.reasoningEffort;
+      if (effort && !seen.has(effort)) {
+        seen.add(effort);
+        out.push({
+          effort,
+          description: typeof item?.description === 'string' ? item.description : '',
+        });
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  return ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort, description: '' }));
+}
+
+function getSupportedEffortsForModel(state, modelSlug) {
+  return getReasoningEffortOptionsForModel(state, modelSlug).map((item) => item.effort);
+}
+
+function getEffectiveDefaultReasoningEffort(state, modelSlug) {
+  const cfgEffort = state.cliSettings?.config?.modelReasoningEffort;
+  if (typeof cfgEffort === 'string' && cfgEffort.trim()) {
+    return cfgEffort.trim();
+  }
+  const record = getModelRecord(state, modelSlug);
+  return typeof record?.defaultReasoningEffort === 'string' ? record.defaultReasoningEffort : '';
+}
+
+function getServiceTiersForModel(state, modelSlug) {
+  const record = getModelRecord(state, modelSlug);
+  const raw = record?.serviceTiers;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const id = typeof item === 'string' ? item : item?.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: (typeof item?.name === 'string' && item.name.trim()) ? item.name.trim() : id,
+      description: typeof item?.description === 'string' ? item.description.trim() : '',
+    });
+  }
+  return out;
+}
+
+function getEffectiveDefaultServiceTier(state, modelSlug) {
+  const cfgTier = state.cliSettings?.config?.serviceTier;
+  if (typeof cfgTier === 'string' && cfgTier.trim()) {
+    return cfgTier.trim();
+  }
+  const record = getModelRecord(state, modelSlug);
+  return typeof record?.defaultServiceTier === 'string' ? record.defaultServiceTier : '';
+}
+
+function getEffectiveDefaultApprovalsReviewer(state) {
+  const cfgReviewer = state.cliSettings?.config?.approvalsReviewer;
+  return typeof cfgReviewer === 'string' ? cfgReviewer.trim() : '';
+}
+
+function getPermissionProfileStatus(state, modeValue) {
+  const profiles = state.cliSettings?.permissionProfiles;
+  if (!Array.isArray(profiles) || profiles.length === 0) {
+    return { allowed: true, description: null };
+  }
+  const normalized = String(modeValue || '').replace(/^:/, '');
+  const matched = profiles.find((p) => {
+    const pid = String(p?.id || '').replace(/^:/, '');
+    return pid === normalized;
+  });
+  if (!matched) return { allowed: true, description: null };
+  return {
+    allowed: matched.allowed !== false,
+    description: typeof matched.description === 'string' ? matched.description : null,
+  };
 }
 
 /**
@@ -1088,6 +1314,7 @@ function getThreadTelemetry(state) {
 global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   PERMISSION_MODES,
   formatEffortLabel,
+  getGoalStatusMeta,
   createAppStore,
   createEmptyDiffState,
   getActiveProject,
@@ -1098,7 +1325,14 @@ global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   getThreadTelemetry,
   canUseWorktree,
   getModelRecord,
+  getEffectiveDefaultModelSlug,
+  getReasoningEffortOptionsForModel,
   getSupportedEffortsForModel,
+  getEffectiveDefaultReasoningEffort,
+  getServiceTiersForModel,
+  getEffectiveDefaultServiceTier,
+  getEffectiveDefaultApprovalsReviewer,
+  getPermissionProfileStatus,
   groupTurnEvents,
   collapseTurnBlocks,
 });
