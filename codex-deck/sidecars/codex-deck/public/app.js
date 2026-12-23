@@ -6264,12 +6264,53 @@ function bindGlobalEvents() {
     const target = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement;
     if (!target) return;
 
+    // Code block wrap toggle from markdown.js
+    const wrapCodeBtn = target.closest('[data-toggle-code-wrap]');
+    if (wrapCodeBtn) {
+      const block = wrapCodeBtn.closest('.md-code-block');
+      if (block) {
+        const isWrapped = block.classList.toggle('is-wrapped');
+        wrapCodeBtn.classList.toggle('is-active', isWrapped);
+        wrapCodeBtn.setAttribute('aria-pressed', String(isWrapped));
+      }
+      return;
+    }
+
+    // Code block fold/expand toggle from markdown.js
+    const foldCodeBtn = target.closest('[data-toggle-code-fold]');
+    if (foldCodeBtn) {
+      const block = foldCodeBtn.closest('.md-code-block');
+      if (block) {
+        const isClamped = block.classList.toggle('is-clamped');
+        const headerFoldBtn = block.querySelector('.md-code-header [data-toggle-code-fold]');
+        if (headerFoldBtn) {
+          const lineCount = headerFoldBtn.getAttribute('data-line-count') || foldCodeBtn.getAttribute('data-line-count') || '';
+          headerFoldBtn.textContent = isClamped
+            ? (lineCount ? `展开 (${lineCount} 行)` : '展开')
+            : '收起';
+          headerFoldBtn.setAttribute('aria-expanded', String(!isClamped));
+        }
+      }
+      return;
+    }
+
     // Code block copy button from markdown.js
     const copyCodeBtn = target.closest('[data-copy-code]');
     if (copyCodeBtn) {
       const codeEl = copyCodeBtn.closest('.md-code-block')?.querySelector('pre code');
       if (codeEl) {
         await copyText(codeEl.textContent || '', '已复制代码');
+        if (copyCodeBtn._copyTimer) clearTimeout(copyCodeBtn._copyTimer);
+        if (!copyCodeBtn.dataset.defaultLabel) {
+          copyCodeBtn.dataset.defaultLabel = copyCodeBtn.textContent || '复制';
+        }
+        copyCodeBtn.classList.add('is-copied');
+        copyCodeBtn.textContent = '已复制';
+        copyCodeBtn._copyTimer = setTimeout(() => {
+          copyCodeBtn.classList.remove('is-copied');
+          copyCodeBtn.textContent = copyCodeBtn.dataset.defaultLabel || '复制';
+          copyCodeBtn._copyTimer = null;
+        }, 1500);
       }
       return;
     }
@@ -6289,6 +6330,12 @@ function bindGlobalEvents() {
             ...rows.slice(1).map((r) => `| ${r.join(' | ')} |`),
           ];
           await copyText(mdLines.join('\n'), '已复制表格');
+          if (copyTableBtn._copyTimer) clearTimeout(copyTableBtn._copyTimer);
+          copyTableBtn.classList.add('is-copied');
+          copyTableBtn._copyTimer = setTimeout(() => {
+            copyTableBtn.classList.remove('is-copied');
+            copyTableBtn._copyTimer = null;
+          }, 1500);
         }
       }
       return;
