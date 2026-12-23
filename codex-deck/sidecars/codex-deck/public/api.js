@@ -251,30 +251,67 @@
       return request(`/api/fs/search?${params.toString()}`);
     },
 
-    getSideChat(threadId) {
+    getSideChat(threadId, sideChatId = '') {
       const key = threadId || '__draft__';
-      return request(`/api/threads/${encodeURIComponent(key)}/side-chat`);
+      const qs = sideChatId ? `?sideChatId=${encodeURIComponent(sideChatId)}` : '';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat${qs}`);
     },
 
-    startSideChatTurn(threadId, { prompt, attachments = [], cwd = '', model = 'default', reasoningEffort = '' } = {}) {
+    createSideChatSession(threadId, payload = {}) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/sessions`, {
+        method: 'POST',
+        body: payload && typeof payload === 'object' ? payload : {},
+      });
+    },
+
+    updateSideChatSession(threadId, sideChatId, patch = {}) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/sessions/${encodeURIComponent(sideChatId)}`, {
+        method: 'PATCH',
+        body: patch && typeof patch === 'object' ? patch : {},
+      });
+    },
+
+    deleteSideChatSession(threadId, sideChatId) {
+      const key = threadId || '__draft__';
+      return request(`/api/threads/${encodeURIComponent(key)}/side-chat/sessions/${encodeURIComponent(sideChatId)}`, {
+        method: 'DELETE',
+      });
+    },
+
+    startSideChatTurn(threadId, { sideChatId = '', prompt, attachments = [], cwd = '', model = 'default', reasoningEffort = '' } = {}) {
       const key = threadId || '__draft__';
       return request(`/api/threads/${encodeURIComponent(key)}/side-chat/turns`, {
         method: 'POST',
-        body: { prompt, attachments, cwd, model, reasoningEffort },
+        body: {
+          ...(sideChatId ? { sideChatId } : {}),
+          prompt,
+          attachments,
+          cwd,
+          model,
+          reasoningEffort,
+        },
       });
     },
 
-    abortSideChatTurn(threadId) {
+    abortSideChat(threadId, sideChatId = '') {
       const key = threadId || '__draft__';
       return request(`/api/threads/${encodeURIComponent(key)}/side-chat/abort`, {
         method: 'POST',
+        body: sideChatId ? { sideChatId } : {},
       });
     },
 
-    resetSideChat(threadId) {
+    abortSideChatTurn(threadId, sideChatId = '') {
+      return this.abortSideChat(threadId, sideChatId);
+    },
+
+    resetSideChat(threadId, sideChatId = '') {
       const key = threadId || '__draft__';
       return request(`/api/threads/${encodeURIComponent(key)}/side-chat/reset`, {
         method: 'POST',
+        body: sideChatId ? { sideChatId } : {},
       });
     },
 

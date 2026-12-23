@@ -625,6 +625,172 @@ describe('sse & orchestrator', () => {
     await orchestrator.shutdown();
   });
 
+  it('supports multiple concurrent side chats with independent model/effort, reset, and delete', async () => {
+    const dataDir = makeTempDir('codex-deck-data-sc-');
+    const projDir = makeTempDir('codex-deck-proj-sc-');
+    const store = createStore({ dataDir });
+    const busEvents = [];
+    const bus = {
+      events: busEvents,
+      broadcast(eventName, payload) {
+        busEvents.push({ name: eventName, payload });
+      },
+      closeAll() {},
+    };
+    const provider = createMockProvider();
+    const calls = [];
+    const closedSideIds = [];
+    const abortedSideIds = [];
+    const pendingByPrompt = new Map();
+
+    provider.startSideTurn = async (ctx) => {
+      calls.push(ctx);
+      const sideId = ctx.sideProviderThreadId || `side_${calls.length}`;
+      ctx.onSideProviderThreadId?.(sideId);
+      ctx.onProviderTurnId?.(`pturn_${calls.length}`);
+      pendingByPrompt.set(ctx.prompt, ctx);
+      return { ok: true, sideProviderThreadId: sideId };
+    };
+    provider.abortSideTurn = async ({ sideProviderThreadId }) => {
+      abortedSideIds.push(sideProviderThreadId);
+      return { ok: true };
+    };
+    provider.closeSideThread = async ({ sideProviderThreadId }) => {
+      closedSideIds.push(sideProviderThreadId);
+      return { ok: true };
+    };
+
+    const orchestrator = createOrchestrator({ store, bus, provider, dataDir });
+    const project = await orchestrator.addProject({ rootPath: projDir });
+    const { thread } = await orchestrator.createThread({
+      projectId: project.id,
+      model: 'main-model',
+      reasoningEffort: 'low',
+    });
+
+    // Default group has 1 ready session.
+    const initial = orchestrator.getSideChat(thread.id);
+    assert.equal(initial.sessions.length, 1);
+    const sc1Id = initial.activeSideChatId;
+    assert.equal(initial.sideChatId, sc1Id);
+    assert.equal(initial.model, null);
+    assert.equal(initial.reasoningEffort, null);
+
+    // Create a second session with explicit model and effort ('persistent' must sanitize to null).
+    const created2 = orchestrator.createSideChat(thread.id, {
+      title: 'Perf Check',
+      model: 'side-model-b',
+      reasoningEffort: 'persistent',
+    });
+    const sc2Id = created2.sideChatId;
+    assert.notEqual(sc2Id, sc1Id);
+    assert.equal(created2.sideChat.sessions.length, 2);
+    assert.equal(created2.sideChat.activeSideChatId, sc2Id);
+    assert.equal(created2.sideChat.title, 'Perf Check');
+    assert.equal(created2.sideChat.model, 'side-model-b');
+    assert.equal(created2.sideChat.reasoningEffort, null);
+
+    // Update session 1 model/effort independently without switching active session.
+    const updated1 = orchestrator.updateSideChat(thread.id, sc1Id, {
+      model: 'side-model-a',
+      reasoningEffort: 'high',
+      select: false,
+    });
+    assert.equal(updated1.activeSideChatId, sc1Id); // preferredSideChatId mirror
+    assert.equal(updated1.model, 'side-model-a');
+    assert.equal(updated1.reasoningEffort, 'high');
+    // Group's active session stays sc2Id.
+    assert.equal(orchestrator.getSideChat(thread.id).activeSideChatId, sc2Id);
+
+    // Update session 2 effort to 'medium'.
+    orchestrator.updateSideChat(thread.id, sc2Id, { reasoningEffort: 'medium' });
+
+    // Start BOTH side chats concurrently under the same main thread!
+    const turn1 = await orchestrator.startSideChatTurn(thread.id, {
+      sideChatId: sc1Id,
+      prompt: 'First concurrent question with a very long title beyond twenty eight characters',
+      model: 'default',
+    });
+    const turn2 = await orchestrator.startSideChatTurn(thread.id, {
+      sideChatId: sc2Id,
+      prompt: 'Second concurrent question',
+    });
+    assert.equal(turn1.sideChatId, sc1Id);
+    assert.equal(turn2.sideChatId, sc2Id);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].model, 'side-model-a');
+    assert.equal(calls[0].reasoningEffort, 'high');
+    assert.equal(calls[1].model, 'side-model-b');
+    assert.equal(calls[1].reasoningEffort, 'medium');
+
+    // Same running session rejects concurrent turn with 409.
+    await assert.rejects(
+      () => orchestrator.startSideChatTurn(thread.id, { sideChatId: sc1Id, prompt: 'Duplicate' }),
+      (err) => err.statusCode === 409
+    );
+
+    // Nonexistent explicit sideChatId rejects with 404.
+    await assert.rejects(
+      () => orchestrator.startSideChatTurn(thread.id, { sideChatId: 'sc_missing', prompt: 'Ghost' }),
+      (err) => err.statusCode === 404
+    );
+
+    // Emit event on sc1 and finish both independently.
+    const ctx1 = pendingByPrompt.get(calls[0].prompt);
+    const ctx2 = pendingByPrompt.get(calls[1].prompt);
+    ctx1.onEvent?.({ id: 'ev1', type: 'text_delta', text: 'Answer 1' });
+    ctx2.onEvent?.({ id: 'ev2', type: 'text_delta', text: 'Answer 2' });
+    ctx1.onDone?.({ status: 'completed' });
+    ctx2.onDone?.({ status: 'completed' });
+
+    const sideEvents = busEvents.filter((e) => e.name === 'side_chat_event');
+    assert.equal(sideEvents.length, 2);
+    assert.equal(sideEvents[0].payload.sideChatId, sc1Id);
+    assert.equal(sideEvents[1].payload.sideChatId, sc2Id);
+
+    // Reset sc1: clears turns/title/provider id, preserves id/model/effort, leaves sc2 intact!
+    const afterReset = await orchestrator.resetSideChat(thread.id, { sideChatId: sc1Id });
+    const sc1AfterReset = afterReset.sessions.find((s) => s.id === sc1Id);
+    const sc2AfterReset = afterReset.sessions.find((s) => s.id === sc2Id);
+    assert.equal(sc1AfterReset.turns.length, 0);
+    assert.equal(sc1AfterReset.title, '');
+    assert.equal(sc1AfterReset.sideProviderThreadId, null);
+    assert.equal(sc1AfterReset.model, 'side-model-a');
+    assert.equal(sc1AfterReset.reasoningEffort, 'high');
+    assert.equal(sc2AfterReset.turns.length, 1);
+    assert.equal(sc2AfterReset.title, 'Perf Check');
+    assert.equal(sc2AfterReset.sideProviderThreadId, 'side_2');
+    assert.ok(closedSideIds.includes('side_1'));
+
+    // Switching sc1 back to inherit clears model/effort to null.
+    const cleared = orchestrator.updateSideChat(thread.id, sc1Id, {
+      model: 'inherit',
+      reasoningEffort: '',
+    });
+    assert.equal(cleared.model, null);
+    assert.equal(cleared.reasoningEffort, null);
+
+    // Delete sc2 (closes side_2) and switch active back to sc1.
+    const afterDelete2 = await orchestrator.deleteSideChat(thread.id, sc2Id);
+    assert.equal(afterDelete2.sessions.length, 1);
+    assert.equal(afterDelete2.activeSideChatId, sc1Id);
+    assert.ok(closedSideIds.includes('side_2'));
+
+    // Delete the last remaining session creates a fresh empty session.
+    const afterDeleteLast = await orchestrator.deleteSideChat(thread.id, sc1Id);
+    assert.equal(afterDeleteLast.sessions.length, 1);
+    assert.notEqual(afterDeleteLast.activeSideChatId, sc1Id);
+
+    // Start a turn on the remaining session, then deleteThread cleans it up.
+    await orchestrator.startSideChatTurn(thread.id, { prompt: 'Temp before thread delete' });
+    assert.equal(abortedSideIds.length, 0);
+    await orchestrator.deleteThread(thread.id);
+    assert.ok(abortedSideIds.includes('side_3'));
+    assert.ok(closedSideIds.includes('side_3'));
+
+    await orchestrator.shutdown();
+  });
+
   it('persists providerTurnId, forks persistent branches from any turn, and reverts cleanly', async () => {
     const dataDir = makeTempDir('codex-deck-data-rf-');
     const projDir = makeTempDir('codex-deck-proj-rf-');

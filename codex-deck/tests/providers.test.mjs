@@ -2048,13 +2048,13 @@ test('model-catalog-sync: overlay is passed to codex app-server without touching
     assert.ok(turnStart);
     assert.equal(turnStart.params.effort, 'medium');
 
-    // Also verify non-persistent effort passes through untouched.
+    // Also verify updated model and non-persistent effort pass through on existing side chat turns.
     let turnDone2;
     const donePromise2 = new Promise((resolveDone) => { turnDone2 = resolveDone; });
     await adapter.startSideTurn({
       sideProviderThreadId: 'side_thr_1',
       cwd: root,
-      model: 'dbcc/gpt-6.3-astra',
+      model: 'dbcc/gpt-6.3-pro',
       reasoningEffort: 'high',
       prompt: 'Follow-up side question',
       onDone: (res) => turnDone2(res),
@@ -2063,6 +2063,7 @@ test('model-catalog-sync: overlay is passed to codex app-server without touching
     await donePromise2;
     const rpcEntries2 = readFileSync(rpcLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const turnStarts = rpcEntries2.filter((e) => e.method === 'turn/start');
+    assert.equal(turnStarts[1].params.model, 'dbcc/gpt-6.3-pro');
     assert.equal(turnStarts[1].params.effort, 'high');
   } finally {
     await adapter?.shutdown().catch(() => {});

@@ -21,6 +21,10 @@
     getActiveThread,
     getActiveTurns,
     getPendingCountForThread,
+    getSideChatKey,
+    getActiveSideChatGroup,
+    getActiveSideChat,
+    hasAnyRunningSideChat,
     getThreadTelemetry,
     getEffectiveDefaultModelSlug,
     getReasoningEffortOptionsForModel,
@@ -1023,7 +1027,11 @@ function applyRightPanelWidth(state) {
   els.diffDrawer.style.width = `${clamped}px`;
 }
 
-let sideChatDraftText = '';
+const sideChatDrafts = new Map(); // `${threadKey}:${sideChatId}` -> string
+let lastSideChatTabsSig = '';
+let lastSideChatControlsSig = '';
+let lastSideChatTurnsSig = '';
+let lastSideChatActiveId = '';
 let prevRightPanelTab = 'side';
 let subagentInspector = {
   open: false,
@@ -1169,19 +1177,33 @@ let mentionMenu = {
   reqId: 0,
 };
 
-function getSideChatKey(state) {
-  return state.activeThreadId || '__draft__';
+function getSideChatDraftKey(threadKey, sideChatId) {
+  return `${threadKey || '__draft__'}:${sideChatId || 'default'}`;
 }
 
-function getActiveSideChat(state) {
-  const key = getSideChatKey(state);
-  return state.sideChatsByThread.get(key) || {
-    threadId: key,
-    sideProviderThreadId: null,
-    forkedFromProviderThreadId: null,
-    status: 'idle',
-    turns: [],
-  };
+function getSideChatDraft(threadKey, sideChatId) {
+  return sideChatDrafts.get(getSideChatDraftKey(threadKey, sideChatId)) || '';
+}
+
+function setSideChatDraft(threadKey, sideChatId, text) {
+  const draftKey = getSideChatDraftKey(threadKey, sideChatId);
+  if (text) {
+    sideChatDrafts.set(draftKey, text);
+  } else {
+    sideChatDrafts.delete(draftKey);
+  }
+}
+
+function saveCurrentSideChatInputDraft() {
+  const inputEl = els?.diffDrawer?.querySelector('#side-chat-input');
+  if (!(inputEl instanceof HTMLTextAreaElement)) return;
+  const draftKey = inputEl.getAttribute('data-side-chat-draft-key');
+  if (!draftKey) return;
+  if (inputEl.value) {
+    sideChatDrafts.set(draftKey, inputEl.value);
+  } else {
+    sideChatDrafts.delete(draftKey);
+  }
 }
 
 function formatFileSize(bytes) {
@@ -1400,13 +1422,12 @@ function updateMentionMenuFromInput() {
   }, 110);
 }
 
-async function loadSideChat(threadId) {
+async function loadSideChat(threadId, sideChatId = '') {
   const key = threadId || '__draft__';
   try {
-    const data = await api.getSideChat(key);
+    const data = await api.getSideChat(key, sideChatId);
     if (data?.threadId) {
-      store.getState().sideChatsByThread.set(data.threadId, data);
-      store.notify(true);
+      store.applySideChat(data, { forceActive: false });
     }
   } catch {
     // Non-fatal
@@ -1430,48 +1451,177 @@ function openSideChatTab(initialQuestion = '') {
   }
 }
 
+function handleSelectSideChat(sideChatId) {
+  if (!sideChatId) return;
+  saveCurrentSideChatInputDraft();
+  const state = store.getState();
+  if (state.openDropdown === 'sideModel' || state.openDropdown === 'sideEffort') {
+    state.openDropdown = null;
+  }
+  const key = getSideChatKey(state);
+  store.selectSideChat(key, sideChatId);
+  requestAnimationFrame(() => {
+    const inputEl = els.diffDrawer?.querySelector('#side-chat-input');
+    if (inputEl instanceof HTMLTextAreaElement) {
+      inputEl.focus();
+    }
+  });
+}
+
+async function handleCreateSideChat() {
+  saveCurrentSideChatInputDraft();
+  const state = store.getState();
+  const key = getSideChatKey(state);
+  if (state.openDropdown === 'sideModel' || state.openDropdown === 'sideEffort') {
+    state.openDropdown = null;
+  }
+  try {
+    const res = await api.createSideChatSession(key, {});
+    if (res?.sideChat) {
+      store.applySideChat(res.sideChat, {
+        forceActive: true,
+        preferredSideChatId: res.sideChatId || res.sideChat.activeSideChatId || null,
+      });
+    }
+    requestAnimationFrame(() => {
+      els.diffDrawer?.querySelector('#side-chat-input')?.focus();
+    });
+  } catch (err) {
+    showToast(err?.message || '新建侧边聊天失败', 'error');
+  }
+}
+
+async function handleDeleteSideChat(sideChatId) {
+  if (!sideChatId || sideChatId === 'default') return;
+  const state = store.getState();
+  const key = getSideChatKey(state);
+  const group = getActiveSideChatGroup(state);
+  if (group.sessions.length <= 1) return;
+  const isDeletingActive = group.activeSideChatId === sideChatId;
+  if (isDeletingActive && (state.openDropdown === 'sideModel' || state.openDropdown === 'sideEffort')) {
+    state.openDropdown = null;
+  }
+  sideChatDrafts.delete(getSideChatDraftKey(key, sideChatId));
+  try {
+    const updated = await api.deleteSideChatSession(key, sideChatId);
+    if (updated?.threadId) {
+      store.applySideChat(updated, { forceActive: isDeletingActive });
+    }
+  } catch (err) {
+    showToast(err?.message || '关闭侧边聊天失败', 'error');
+  }
+}
+
+async function handleUpdateSideChatConfig(patch = {}) {
+  const state = store.getState();
+  const key = getSideChatKey(state);
+  const mainThread = getActiveThread(state);
+  let session = getActiveSideChat(state);
+
+  if (session.id === 'default') {
+    try {
+      const loaded = await api.getSideChat(key);
+      if (loaded?.threadId) {
+        store.applySideChat(loaded, { forceActive: true });
+        session = getActiveSideChat(store.getState());
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const nextPatch = {};
+  if ('model' in patch) {
+    const rawModel = typeof patch.model === 'string' ? patch.model.trim() : '';
+    nextPatch.model = rawModel && rawModel !== 'inherit' ? rawModel : null;
+    const nextEffectiveModel = nextPatch.model || mainThread?.model || state.draft.model || 'default';
+    const supported = getReasoningEffortOptionsForModel(state, nextEffectiveModel)
+      .map((opt) => opt.effort)
+      .filter((eff) => eff !== 'persistent');
+    if (session.reasoningEffort && !supported.includes(session.reasoningEffort)) {
+      nextPatch.reasoningEffort = null;
+    }
+  }
+  if ('reasoningEffort' in patch) {
+    const rawEffort = typeof patch.reasoningEffort === 'string' ? patch.reasoningEffort.trim() : '';
+    nextPatch.reasoningEffort = rawEffort && rawEffort !== 'inherit' && rawEffort !== 'persistent'
+      ? rawEffort
+      : null;
+  }
+  if (Object.keys(nextPatch).length === 0) {
+    store.notify(true);
+    return;
+  }
+
+  store.patchSideChatSession(key, session.id, nextPatch);
+  if (session.id === 'default') return;
+
+  try {
+    const updated = await api.updateSideChatSession(key, session.id, nextPatch);
+    if (updated?.threadId) {
+      store.applySideChat(updated, { forceActive: false });
+    }
+  } catch (err) {
+    showToast(err?.message || '更新侧边聊天配置失败', 'error');
+    void loadSideChat(state.activeThreadId);
+  }
+}
+
 async function handleSendSideChat(overrideText = '') {
   const state = store.getState();
+  const key = getSideChatKey(state);
+  const activeSideChat = getActiveSideChat(state);
+  const targetSideChatId = activeSideChat.id;
   const inputEl = els.diffDrawer?.querySelector('#side-chat-input');
-  const prompt = (overrideText || sideChatDraftText || inputEl?.value || '').trim();
+  const currentDraft = getSideChatDraft(key, targetSideChatId);
+  const prompt = (overrideText || currentDraft || (inputEl instanceof HTMLTextAreaElement ? inputEl.value : '') || '').trim();
   if (!prompt) return;
   if (!state.codex?.available || state.codex?.needsLogin) {
     showToast('Codex CLI 尚未就绪', 'error');
     return;
   }
-  const key = getSideChatKey(state);
   const activeProject = getActiveProject(state);
   const activeThread = getActiveThread(state);
 
-  sideChatDraftText = '';
-  if (inputEl instanceof HTMLTextAreaElement) {
+  setSideChatDraft(key, targetSideChatId, '');
+  if (inputEl instanceof HTMLTextAreaElement && inputEl.getAttribute('data-side-chat-draft-key') === getSideChatDraftKey(key, targetSideChatId)) {
     inputEl.value = '';
   }
 
+  const rawEffort = activeSideChat.reasoningEffort || activeThread?.reasoningEffort || state.draft.reasoningEffort || '';
+  const effectiveEffort = rawEffort === 'persistent' ? 'medium' : rawEffort;
+
   try {
     const res = await api.startSideChatTurn(key, {
+      ...(targetSideChatId && targetSideChatId !== 'default' ? { sideChatId: targetSideChatId } : {}),
       prompt,
       cwd: activeThread?.cwd || activeProject?.rootPath || '',
-      model: activeThread?.model || state.draft.model || 'default',
-      reasoningEffort: activeThread?.reasoningEffort || state.draft.reasoningEffort || '',
+      model: activeSideChat.model || activeThread?.model || state.draft.model || 'default',
+      reasoningEffort: effectiveEffort,
     });
     if (res?.sideChat) {
-      state.sideChatsByThread.set(res.sideChat.threadId, res.sideChat);
-      store.notify(true);
+      const stillOnPlaceholder = targetSideChatId === 'default' && getActiveSideChat(store.getState()).id === 'default';
+      store.applySideChat(res.sideChat, {
+        forceActive: stillOnPlaceholder,
+        preferredSideChatId: stillOnPlaceholder ? (res.sideChatId || null) : null,
+      });
     }
   } catch (err) {
-    sideChatDraftText = prompt;
-    if (inputEl instanceof HTMLTextAreaElement) {
-      inputEl.value = prompt;
+    setSideChatDraft(key, targetSideChatId, prompt);
+    const liveInput = els.diffDrawer?.querySelector('#side-chat-input');
+    if (liveInput instanceof HTMLTextAreaElement && liveInput.getAttribute('data-side-chat-draft-key') === getSideChatDraftKey(key, targetSideChatId)) {
+      liveInput.value = prompt;
     }
     showToast(err?.message || '侧边聊天发送失败', 'error');
   }
 }
 
 async function handleAbortSideChat() {
-  const key = getSideChatKey(store.getState());
+  const state = store.getState();
+  const key = getSideChatKey(state);
+  const activeSideChat = getActiveSideChat(state);
   try {
-    await api.abortSideChatTurn(key);
+    await api.abortSideChatTurn(key, activeSideChat.id !== 'default' ? activeSideChat.id : '');
     showToast('已请求中止侧边聊天');
   } catch (err) {
     showToast(err?.message || '中止侧边聊天失败', 'error');
@@ -1481,13 +1631,13 @@ async function handleAbortSideChat() {
 async function handleResetSideChat() {
   const state = store.getState();
   const key = getSideChatKey(state);
+  const activeSideChat = getActiveSideChat(state);
   try {
-    const fresh = await api.resetSideChat(key);
+    const fresh = await api.resetSideChat(key, activeSideChat.id !== 'default' ? activeSideChat.id : '');
     if (fresh?.threadId) {
-      state.sideChatsByThread.set(fresh.threadId, fresh);
-      store.notify(true);
+      store.applySideChat(fresh, { forceActive: false });
     }
-    showToast('已重置侧边聊天（下次提问将重新继承当前主对话上下文）');
+    showToast('已重置当前侧边聊天（保留模型与推理配置）');
   } catch (err) {
     showToast(err?.message || '重置侧边聊天失败', 'error');
   }
@@ -2360,6 +2510,9 @@ async function selectThread(threadId) {
     const project = state.projects.find((p) => p.id === thread?.projectId);
     if (state.diffDrawerOpen || project?.isGitRepo || thread?.workspaceMode === 'worktree') {
       await refreshThreadDiff(threadId, { silent: true });
+    }
+    if (state.rightPanelOpen && state.rightPanelTab === 'side') {
+      void loadSideChat(threadId);
     }
     scrollToBottom(true);
   }
@@ -3258,7 +3411,7 @@ function renderTopbar(state) {
   const project = getActiveProject(state);
   const diffSummary = state.diff.threadId === thread?.id ? state.diff.data?.summary : null;
   const hasTurns = getActiveTurns(state).length > 0;
-  const sideChatRunning = getActiveSideChat(state).status === 'running';
+  const sideChatRunning = hasAnyRunningSideChat(state);
   const moreMenuOpen = state.openDropdown === 'threadMore';
   const cwdPath = thread?.cwd || project?.rootPath || '';
 
@@ -5381,6 +5534,158 @@ function renderSubagentDetailHtml(state) {
   `;
 }
 
+function resolveSideChatDisplayConfig(state, sideChat, mainThread) {
+  const mainModelSlug = mainThread?.model || state.draft.model || 'default';
+  const effectiveDefaultSlug = getEffectiveDefaultModelSlug(state);
+  const mainModelLookup = mainModelSlug === 'default' ? effectiveDefaultSlug : mainModelSlug;
+  const mainModelObj = state.models.find((m) => (m.model || m.id) === mainModelLookup)
+    || state.models.find((m) => m.isDefault)
+    || null;
+  const mainModelDisplay = mainModelObj?.displayName || mainModelObj?.model || (mainModelSlug === 'default' ? (effectiveDefaultSlug || 'CLI 默认') : mainModelSlug);
+
+  const sideModelObj = sideChat?.model
+    ? state.models.find((m) => (m.model || m.id) === sideChat.model)
+    : null;
+  const effectiveSideModel = sideChat?.model || mainModelSlug;
+  const effectiveModelDisplay = sideChat?.model
+    ? (sideModelObj?.displayName || sideChat.model)
+    : mainModelDisplay;
+
+  const rawMainEffort = mainThread?.reasoningEffort || state.draft.reasoningEffort || getEffectiveDefaultReasoningEffort(state, effectiveSideModel) || '';
+  const effectiveMainEffort = rawMainEffort === 'persistent' ? 'medium' : rawMainEffort;
+  const selectedEffort = (sideChat?.reasoningEffort && sideChat.reasoningEffort !== 'persistent')
+    ? sideChat.reasoningEffort
+    : '';
+  const effectiveEffortDisplay = selectedEffort || effectiveMainEffort || '默认';
+
+  return {
+    mainModelDisplay,
+    effectiveSideModel,
+    effectiveModelDisplay,
+    effectiveMainEffort,
+    selectedEffort,
+    effectiveEffortDisplay,
+  };
+}
+
+function renderSideChatTabsBarHtml(group, activeSideChat, state, mainThread) {
+  const sessions = Array.isArray(group?.sessions) ? group.sessions : [];
+  const showClose = sessions.length > 1;
+  const tabsHtml = sessions.map((s, idx) => {
+    const isActive = s.id === activeSideChat.id;
+    const isRunning = s.status === 'running';
+    const titleText = s.title || `侧边 ${idx + 1}`;
+    const cfg = resolveSideChatDisplayConfig(state, s, mainThread);
+    const modelNote = s.model ? cfg.effectiveModelDisplay : `跟随主对话 (${cfg.mainModelDisplay})`;
+    const effortNote = cfg.selectedEffort ? cfg.selectedEffort : `跟随主对话 (${cfg.effectiveMainEffort || '默认'})`;
+    const tooltip = `${titleText}\n模型：${modelNote}\n推理：${effortNote}`;
+    return `
+      <div class="side-chat-tab ${isActive ? 'is-active' : ''}">
+        <button
+          type="button"
+          class="side-chat-tab-btn"
+          data-action="select-side-chat"
+          data-side-chat-id="${escapeHtml(s.id)}"
+          role="tab"
+          aria-selected="${isActive ? 'true' : 'false'}"
+          title="${escapeHtml(tooltip)}"
+        >
+          ${isRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
+          <span class="side-chat-tab-title">${escapeHtml(titleText)}</span>
+        </button>
+        ${showClose
+          ? `<button type="button" class="side-chat-tab-close" data-action="delete-side-chat" data-side-chat-id="${escapeHtml(s.id)}" title="关闭此侧边聊天" aria-label="关闭此侧边聊天">×</button>`
+          : ''}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="side-chat-tabs-scroll" role="tablist" aria-label="侧边聊天会话">${tabsHtml}</div>
+    <button type="button" class="side-chat-new-btn" data-action="create-side-chat" title="新建独立侧边聊天（可与主对话和其他侧边聊天并行运行）">${ICONS.plus}<span>新建</span></button>
+  `;
+}
+
+function renderSideChatControlsHtml(state, activeSideChat, mainThread) {
+  const cfg = resolveSideChatDisplayConfig(state, activeSideChat, mainThread);
+  const modelItems = [
+    {
+      value: '',
+      label: `跟随主对话 (${cfg.mainModelDisplay})`,
+      desc: '默认跟随主对话当前使用的模型',
+    },
+    ...state.models.map((m) => {
+      const val = m.model || m.id;
+      return {
+        value: val,
+        label: m.displayName || val,
+        desc: m.displayName && m.displayName !== val ? val : (m.description || ''),
+      };
+    }),
+  ];
+  const sideModelLabel = activeSideChat.model ? cfg.effectiveModelDisplay : '模型 · 跟随主对话';
+
+  const effortOptions = getReasoningEffortOptionsForModel(state, cfg.effectiveSideModel)
+    .filter((opt) => opt.effort !== 'persistent');
+  const effortItems = [
+    {
+      value: '',
+      label: `跟随主对话 (${cfg.effectiveMainEffort || '默认'})`,
+      desc: '自动排除侧边聊天不支持的 persistent',
+    },
+    ...effortOptions.map((opt) => ({
+      value: opt.effort,
+      label: formatEffortLabel(opt.effort),
+      desc: opt.description || '',
+      title: opt.description || formatEffortLabel(opt.effort),
+    })),
+  ];
+  if (cfg.selectedEffort && !effortOptions.some((o) => o.effort === cfg.selectedEffort)) {
+    effortItems.push({
+      value: cfg.selectedEffort,
+      label: formatEffortLabel(cfg.selectedEffort),
+      desc: '当前侧边聊天自定义值',
+    });
+  }
+  const sideEffortLabel = cfg.selectedEffort
+    ? formatEffortLabel(cfg.selectedEffort).replace(/\s*\([^)]+\)/, '')
+    : `推理 · ${cfg.effectiveMainEffort || '默认'}`;
+
+  return `
+    ${renderPopoverDropdown({
+      id: 'sideModel',
+      label: sideModelLabel,
+      title: `侧边聊天模型：${activeSideChat.model ? cfg.effectiveModelDisplay : `跟随主对话 (${cfg.mainModelDisplay})`}`,
+      items: modelItems,
+      selectedValue: activeSideChat.model || '',
+      isOpen: state.openDropdown === 'sideModel',
+      align: 'left',
+    })}
+    ${renderPopoverDropdown({
+      id: 'sideEffort',
+      label: sideEffortLabel,
+      title: `侧边聊天推理强度：${cfg.effectiveEffortDisplay}`,
+      items: effortItems,
+      selectedValue: cfg.selectedEffort,
+      isOpen: state.openDropdown === 'sideEffort',
+      align: 'left',
+    })}
+  `;
+}
+
+function renderSideChatCtxText(activeSideChat, mainThread, state) {
+  const cfg = resolveSideChatDisplayConfig(state, activeSideChat, mainThread);
+  const base = (activeSideChat.forkedFromProviderThreadId || mainThread?.providerThreadId)
+    ? '已继承主对话上下文'
+    : '独立临时会话';
+  const overrides = [];
+  if (activeSideChat.model) overrides.push(cfg.effectiveModelDisplay);
+  if (cfg.selectedEffort) overrides.push(cfg.selectedEffort);
+  return overrides.length > 0
+    ? `${base} · ${overrides.join(' / ')}`
+    : `${base} · 不污染主对话`;
+}
+
 function renderDiffDrawer(state) {
   const thread = getActiveThread(state);
   const shouldShow = Boolean(state.rightPanelOpen);
@@ -5392,6 +5697,10 @@ function renderDiffDrawer(state) {
 
   if (!shouldShow) {
     lastSig.diff = 'hidden';
+    lastSideChatTabsSig = '';
+    lastSideChatControlsSig = '';
+    lastSideChatTurnsSig = '';
+    lastSideChatActiveId = '';
     return;
   }
 
@@ -5401,7 +5710,32 @@ function renderDiffDrawer(state) {
       ? 'subagent'
       : 'side';
   const telemetry = getThreadTelemetry(state);
+  const sideKey = getSideChatKey(state);
+  const sideGroup = getActiveSideChatGroup(state);
   const sideChat = getActiveSideChat(state);
+  const sideDraftKey = getSideChatDraftKey(sideKey, sideChat.id);
+  const sideTabCountLabel = sideGroup.sessions.length > 1
+    ? ` (${sideGroup.sessions.length})`
+    : (sideChat.turns.length ? ` (${sideChat.turns.length})` : '');
+  const sideTabsSig = activeTab === 'side'
+    ? JSON.stringify({
+        activeId: sideChat.id,
+        sessions: sideGroup.sessions.map((s) => [s.id, s.title, s.status, s.model, s.reasoningEffort]),
+        mainModel: thread?.model || state.draft.model || 'default',
+        mainEffort: thread?.reasoningEffort || state.draft.reasoningEffort || '',
+      })
+    : '';
+  const sideControlsSig = activeTab === 'side'
+    ? JSON.stringify({
+        openDropdown: (state.openDropdown === 'sideModel' || state.openDropdown === 'sideEffort') ? state.openDropdown : null,
+        sideModel: sideChat.model || '',
+        sideEffort: sideChat.reasoningEffort || '',
+        mainModel: thread?.model || state.draft.model || 'default',
+        mainEffort: thread?.reasoningEffort || state.draft.reasoningEffort || '',
+        models: state.models.map((m) => [m.id, m.model, m.displayName, m.isDefault, m.defaultReasoningEffort, m.supportedReasoningEfforts, m.reasoningEffortOptions]),
+        cliConfig: state.cliSettings?.config || null,
+      })
+    : '';
   const sideTurnsSig = activeTab === 'side'
     ? sideChat.turns.map((t) => {
         const len = Array.isArray(t.events) ? t.events.length : 0;
@@ -5418,9 +5752,14 @@ function renderDiffDrawer(state) {
     subagentInspector: activeTab === 'subagent'
       ? [subagentInspector.open, subagentInspector.agentThreadId, subagentInspector.version, prevRightPanelTab]
       : null,
+    sideKey,
+    sideActiveId: sideChat.id,
     sideStatus: sideChat.status,
     sideCount: sideChat.turns.length,
+    sideSessionCount: sideGroup.sessions.length,
     sideForked: Boolean(sideChat.forkedFromProviderThreadId),
+    sideTabsSig,
+    sideControlsSig,
     sideTurnsSig,
     diff: activeTab === 'diff' ? state.diff : null,
   });
@@ -5429,46 +5768,81 @@ function renderDiffDrawer(state) {
 
   // Incremental update when Side Chat tab is already mounted so #side-chat-input never loses focus
   if (activeTab === 'side') {
+    const existingShell = els.diffDrawer.querySelector('.side-chat-shell');
+    const existingTabsBar = els.diffDrawer.querySelector('#side-chat-tabs-bar');
+    const existingControls = els.diffDrawer.querySelector('#side-chat-controls');
     const existingFeed = els.diffDrawer.querySelector('#side-chat-messages');
     const existingAction = els.diffDrawer.querySelector('#side-chat-action-btn');
     const existingCtx = els.diffDrawer.querySelector('#side-chat-ctx-pill');
-    if (existingFeed && existingAction) {
-      const nearBottom = existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 64;
-      existingFeed.innerHTML = renderSideChatMessagesHtml(sideChat, state);
-      if (nearBottom) {
-        existingFeed.scrollTop = existingFeed.scrollHeight;
+    const existingInput = els.diffDrawer.querySelector('#side-chat-input');
+    const existingSideTabBtn = els.diffDrawer.querySelector('#right-tab-side-btn');
+    const existingResetSlot = els.diffDrawer.querySelector('#side-chat-reset-slot');
+    if (existingShell && existingFeed && existingAction && existingInput) {
+      if (existingSideTabBtn) {
+        existingSideTabBtn.textContent = `侧边聊天${sideTabCountLabel}`;
       }
+      if (existingResetSlot) {
+        existingResetSlot.innerHTML = sideChat.turns.length > 0
+          ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置当前侧边聊天上下文">${ICONS.refresh}</button>`
+          : '';
+      }
+      if (existingTabsBar && sideTabsSig !== lastSideChatTabsSig) {
+        existingTabsBar.innerHTML = renderSideChatTabsBarHtml(sideGroup, sideChat, state, thread);
+        lastSideChatTabsSig = sideTabsSig;
+      }
+      if (existingControls && sideControlsSig !== lastSideChatControlsSig) {
+        existingControls.innerHTML = renderSideChatControlsHtml(state, sideChat, thread);
+        lastSideChatControlsSig = sideControlsSig;
+      }
+      const switchedSession = sideChat.id !== lastSideChatActiveId;
+      if (switchedSession || sideTurnsSig !== lastSideChatTurnsSig) {
+        const nearBottom = switchedSession || (existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 64);
+        existingFeed.innerHTML = renderSideChatMessagesHtml(sideChat, state);
+        if (nearBottom) {
+          existingFeed.scrollTop = existingFeed.scrollHeight;
+        }
+        lastSideChatTurnsSig = sideTurnsSig;
+      }
+      if (existingInput instanceof HTMLTextAreaElement && existingInput.getAttribute('data-side-chat-draft-key') !== sideDraftKey) {
+        existingInput.setAttribute('data-side-chat-draft-key', sideDraftKey);
+        existingInput.value = getSideChatDraft(sideKey, sideChat.id);
+      }
+      lastSideChatActiveId = sideChat.id;
       if (existingCtx) {
-        existingCtx.textContent = sideChat.forkedFromProviderThreadId || thread?.providerThreadId
-          ? '已继承当前主对话上下文 · 不污染主对话'
-          : '独立临时会话 · 不写入历史';
+        existingCtx.textContent = renderSideChatCtxText(sideChat, thread, state);
       }
       const isSideBusy = sideChat.status === 'running';
       existingAction.setAttribute('data-action', isSideBusy ? 'abort-side-chat' : 'send-side-chat');
-      existingAction.className = isSideBusy ? 'btn btn-danger btn-xs' : 'btn btn-primary btn-xs';
+      existingAction.className = isSideBusy ? 'btn btn-danger btn-xs side-chat-action-btn' : 'btn btn-primary btn-xs side-chat-action-btn';
       existingAction.textContent = isSideBusy ? '中止' : '发送';
       return;
     }
   }
 
+  lastSideChatTabsSig = sideTabsSig;
+  lastSideChatControlsSig = sideControlsSig;
+  lastSideChatTurnsSig = sideTurnsSig;
+  lastSideChatActiveId = sideChat.id;
+
   const isSideBusy = sideChat.status === 'running';
   const sideBodyHtml = `
     <div class="side-chat-shell">
+      <div id="side-chat-tabs-bar" class="side-chat-tabs-bar">
+        ${renderSideChatTabsBarHtml(sideGroup, sideChat, state, thread)}
+      </div>
       <div class="side-chat-banner">
-        <span id="side-chat-ctx-pill" class="side-chat-ctx-pill">${
-          sideChat.forkedFromProviderThreadId || thread?.providerThreadId
-            ? '已继承当前主对话上下文 · 不污染主对话'
-            : '独立临时会话 · 不写入历史'
-        }</span>
+        <span id="side-chat-ctx-pill" class="side-chat-ctx-pill">${escapeHtml(renderSideChatCtxText(sideChat, thread, state))}</span>
       </div>
       <div id="side-chat-messages" class="side-chat-messages">
         ${renderSideChatMessagesHtml(sideChat, state)}
       </div>
       <div class="side-chat-composer">
-        <textarea id="side-chat-input" class="side-chat-textarea" rows="2" placeholder="顺便问一句（Enter 发送，Shift+Enter 换行）...">${escapeHtml(sideChatDraftText)}</textarea>
-        <div class="side-chat-composer-bar">
-          <span class="meta-dim">只读模式 · 支持与主对话并行</span>
-          <button id="side-chat-action-btn" type="button" class="btn ${isSideBusy ? 'btn-danger' : 'btn-primary'} btn-xs" data-action="${isSideBusy ? 'abort-side-chat' : 'send-side-chat'}">${isSideBusy ? '中止' : '发送'}</button>
+        <textarea id="side-chat-input" class="side-chat-textarea" rows="2" data-side-chat-draft-key="${escapeHtml(sideDraftKey)}" placeholder="顺便问一句（Enter 发送，Shift+Enter 换行）...">${escapeHtml(getSideChatDraft(sideKey, sideChat.id))}</textarea>
+        <div class="side-chat-composer-footer">
+          <div id="side-chat-controls" class="side-chat-controls">
+            ${renderSideChatControlsHtml(state, sideChat, thread)}
+          </div>
+          <button id="side-chat-action-btn" type="button" class="btn ${isSideBusy ? 'btn-danger' : 'btn-primary'} btn-xs side-chat-action-btn" data-action="${isSideBusy ? 'abort-side-chat' : 'send-side-chat'}">${isSideBusy ? '中止' : '发送'}</button>
         </div>
       </div>
     </div>
@@ -5491,13 +5865,13 @@ function renderDiffDrawer(state) {
     : `
       <div class="diff-drawer-header">
         <div class="panel-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideChat.turns.length ? ` (${sideChat.turns.length})` : ''}</button>
+          <button id="right-tab-side-btn" type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideTabCountLabel}</button>
           <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
         </div>
         <div class="diff-drawer-actions">
-          ${activeTab === 'side' && sideChat.turns.length > 0
-            ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置侧边聊天上下文">${ICONS.refresh}</button>`
-            : ''}
+          <span id="side-chat-reset-slot">${activeTab === 'side' && sideChat.turns.length > 0
+            ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置当前侧边聊天上下文">${ICONS.refresh}</button>`
+            : ''}</span>
           ${activeTab === 'diff' && thread
             ? `<button type="button" class="mini-icon-btn" data-action="refresh-diff" ${state.diff.loading ? 'disabled' : ''} title="刷新 Diff">${ICONS.refresh}</button>`
             : ''}
@@ -6322,7 +6696,14 @@ function bindGlobalEvents() {
   on(els.diffDrawer, 'input', (ev) => {
     const t = ev.target;
     if (t instanceof HTMLTextAreaElement && t.id === 'side-chat-input') {
-      sideChatDraftText = t.value;
+      const draftKey = t.getAttribute('data-side-chat-draft-key');
+      if (draftKey) {
+        if (t.value) sideChatDrafts.set(draftKey, t.value);
+        else sideChatDrafts.delete(draftKey);
+      } else {
+        const st = store.getState();
+        setSideChatDraft(getSideChatKey(st), getActiveSideChat(st).id, t.value);
+      }
     }
   });
   on(els.diffDrawer, 'keydown', (ev) => {
@@ -6630,6 +7011,16 @@ function bindGlobalEvents() {
       case 'reset-side-chat':
         void handleResetSideChat();
         break;
+      case 'select-side-chat':
+        handleSelectSideChat(actionEl.getAttribute('data-side-chat-id') || '');
+        break;
+      case 'create-side-chat':
+        void handleCreateSideChat();
+        break;
+      case 'delete-side-chat':
+        ev.stopPropagation();
+        void handleDeleteSideChat(actionEl.getAttribute('data-side-chat-id') || '');
+        break;
       case 'pick-attachments':
         void handlePickAttachments();
         break;
@@ -6714,6 +7105,10 @@ function bindGlobalEvents() {
           void handleControlChange({ approvalsReviewer: val });
         } else if (dd === 'permission') {
           void handleControlChange({ permissionMode: val });
+        } else if (dd === 'sideModel') {
+          void handleUpdateSideChatConfig({ model: val });
+        } else if (dd === 'sideEffort') {
+          void handleUpdateSideChatConfig({ reasoningEffort: val });
         } else {
           store.notify(true);
         }

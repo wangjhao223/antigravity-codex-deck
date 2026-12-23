@@ -6228,18 +6228,154 @@ body.is-col-resizing {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  position: relative;
+}
+
+.side-chat-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sidebar);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.side-chat-tabs-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.side-chat-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.side-chat-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  max-width: 172px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.side-chat-tab:hover {
+  background: var(--hover);
+}
+
+.side-chat-tab.is-active {
+  background: var(--card-bg);
+  border-color: var(--card-line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.side-chat-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.side-chat-tab.is-active .side-chat-tab-btn {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.side-chat-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 124px;
+}
+
+.side-chat-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 3px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-chat-tab-close:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.side-chat-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.side-chat-new-btn:hover {
+  background: var(--hover);
+}
+
+.side-chat-new-btn .ui-icon {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
 }
 
 .side-chat-banner {
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--card-bg);
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .side-chat-ctx-pill {
   font-size: var(--text-2xs);
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .side-chat-messages {
@@ -6308,6 +6444,9 @@ body.is-col-resizing {
 }
 
 .side-chat-composer {
+  position: relative;
+  overflow: visible;
+  z-index: 12;
   flex-shrink: 0;
   border-top: 1px solid var(--line);
   padding: 10px 12px;
@@ -6336,9 +6475,53 @@ body.is-col-resizing {
   border-color: var(--pri);
 }
 
-.side-chat-composer-bar {
+.side-chat-composer-bar,
+.side-chat-composer-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+
+.side-chat-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.side-chat-controls .pill-select-wrap {
+  position: static;
+}
+
+.side-chat-controls .pill-select-trigger {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 152px;
+  border-color: var(--line);
+  background: var(--bg);
+}
+
+.side-chat-controls .pill-select-trigger:hover {
+  background: var(--hover);
+}
+
+.side-chat-controls .popover-menu {
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  min-width: 0;
+  max-width: none;
+  width: auto;
+  max-height: 260px;
+  z-index: 80;
+}
+
+.side-chat-action-btn {
+  flex-shrink: 0;
 }

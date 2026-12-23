@@ -96,7 +96,7 @@ function createAppStore() {
     turnsByThread: new Map(),
     loadedThreads: new Set(),
     composerAttachments: [], // Array<{ path, name, isImage, size }>
-    sideChatsByThread: new Map(), // key (threadId | '__draft__') -> { threadId, status, turns, sideProviderThreadId, forkedFromProviderThreadId }
+    sideChatsByThread: new Map(), // key (threadId | '__draft__') -> SideChatGroup { threadId, activeSideChatId, sessions: SideChatSession[] }
 
     draft: {
       model: typeof savedPrefs.model === 'string' && savedPrefs.model ? savedPrefs.model : 'default',
@@ -154,6 +154,37 @@ function createAppStore() {
   const emitSync = () => {
     notifyScheduled = false;
     emitNow();
+  };
+
+  const applySideChatInternal = (payload, { forceActive = false, preferredSideChatId = null } = {}) => {
+    if (!payload || typeof payload !== 'object' || !payload.threadId) return null;
+    const incoming = normalizeSideChatGroup(payload, payload.threadId);
+    const prev = state.sideChatsByThread.get(incoming.threadId);
+    const prevActiveId = prev?.activeSideChatId || '';
+    const hasSession = (id) => Boolean(id && incoming.sessions.some((s) => s.id === id));
+
+    let nextActiveId = incoming.activeSideChatId;
+    if (preferredSideChatId && hasSession(preferredSideChatId)) {
+      nextActiveId = preferredSideChatId;
+    } else if (forceActive && hasSession(incoming.activeSideChatId)) {
+      nextActiveId = incoming.activeSideChatId;
+    } else if (prevActiveId && hasSession(prevActiveId)) {
+      nextActiveId = prevActiveId;
+    } else if (!hasSession(nextActiveId)) {
+      nextActiveId = incoming.sessions[0].id;
+    }
+
+    const nextGroup = buildSideChatGroupObject(incoming.threadId, incoming.sessions, nextActiveId);
+    state.sideChatsByThread.set(incoming.threadId, nextGroup);
+    return nextGroup;
+  };
+
+  const findSideChatSession = (group, sideChatId) => {
+    if (!group || !Array.isArray(group.sessions) || group.sessions.length === 0) return null;
+    if (sideChatId) {
+      return group.sessions.find((s) => s.id === sideChatId || s.sideChatId === sideChatId) || null;
+    }
+    return group.sessions.find((s) => s.id === group.activeSideChatId) || group.sessions[0] || null;
   };
 
   return {
@@ -282,6 +313,49 @@ function createAppStore() {
       emit();
     },
 
+    applySideChat(payload, options = {}) {
+      const next = applySideChatInternal(payload, options);
+      if (next) {
+        emit();
+      }
+      return next;
+    },
+
+    selectSideChat(threadId, sideChatId) {
+      const key = threadId || '__draft__';
+      const existing = state.sideChatsByThread.get(key);
+      if (!existing || !sideChatId) return;
+      const group = normalizeSideChatGroup(existing, key);
+      if (!group.sessions.some((s) => s.id === sideChatId)) return;
+      if (existing.activeSideChatId === sideChatId && Array.isArray(existing.sessions)) return;
+      state.sideChatsByThread.set(key, buildSideChatGroupObject(key, group.sessions, sideChatId));
+      emit();
+    },
+
+    patchSideChatSession(threadId, sideChatId, patch = {}) {
+      const key = threadId || '__draft__';
+      const existing = state.sideChatsByThread.get(key);
+      if (!existing || !sideChatId || !patch || typeof patch !== 'object') return null;
+      const group = normalizeSideChatGroup(existing, key);
+      const nextSessions = group.sessions.map((s) => {
+        if (s.id !== sideChatId && s.sideChatId !== sideChatId) return s;
+        return normalizeSideChatSession({
+          ...s,
+          ...('title' in patch ? { title: patch.title } : {}),
+          ...('model' in patch ? { model: patch.model } : {}),
+          ...('reasoningEffort' in patch ? { reasoningEffort: patch.reasoningEffort } : {}),
+          updatedAt: Date.now(),
+        }, key);
+      });
+      const nextActiveId = patch.select && nextSessions.some((s) => s.id === sideChatId)
+        ? sideChatId
+        : group.activeSideChatId;
+      const nextGroup = buildSideChatGroupObject(key, nextSessions, nextActiveId);
+      state.sideChatsByThread.set(key, nextGroup);
+      emit();
+      return nextGroup;
+    },
+
     persistDraftPrefs() {
       saveComposerPrefs({
         model: state.draft.model || 'default',
@@ -407,6 +481,7 @@ function createAppStore() {
           state.threads = state.threads.filter((t) => t.id !== threadId);
           state.turnsByThread.delete(threadId);
           state.loadedThreads.delete(threadId);
+          state.sideChatsByThread.delete(threadId);
           state.pendingApprovals = state.pendingApprovals.filter((a) => a.threadId !== threadId);
           if (state.activeThreadId === threadId) {
             const nextThread = state.threads.find((t) => t.projectId === state.activeProjectId && !t.archived)
@@ -541,22 +616,18 @@ function createAppStore() {
 
         case 'side_chat_updated': {
           if (payload?.threadId) {
-            state.sideChatsByThread.set(payload.threadId, {
-              threadId: payload.threadId,
-              sideProviderThreadId: payload.sideProviderThreadId || null,
-              forkedFromProviderThreadId: payload.forkedFromProviderThreadId || null,
-              status: payload.status || 'idle',
-              turns: Array.isArray(payload.turns) ? payload.turns.map(cloneTurn) : [],
-            });
+            applySideChatInternal(payload, { forceActive: false });
             emit();
           }
           break;
         }
 
         case 'side_chat_event': {
-          const { threadId, turnId, event } = payload || {};
+          const { threadId, sideChatId, turnId, event } = payload || {};
           if (!threadId || !turnId || !event) break;
-          const session = state.sideChatsByThread.get(threadId);
+          const group = state.sideChatsByThread.get(threadId);
+          if (!group) break;
+          const session = findSideChatSession(group, sideChatId);
           if (!session) break;
           const turn = session.turns.find((t) => t.id === turnId);
           if (turn) {
@@ -570,9 +641,11 @@ function createAppStore() {
         }
 
         case 'side_chat_done': {
-          const { threadId, turnId, status, finishedAt, error } = payload || {};
+          const { threadId, sideChatId, turnId, status, finishedAt, error } = payload || {};
           if (!threadId || !turnId) break;
-          const session = state.sideChatsByThread.get(threadId);
+          const group = state.sideChatsByThread.get(threadId);
+          if (!group) break;
+          const session = findSideChatSession(group, sideChatId);
           if (session) {
             const turn = session.turns.find((t) => t.id === turnId);
             if (turn) {
@@ -581,6 +654,11 @@ function createAppStore() {
               if (error) turn.error = error;
             }
             session.status = status === 'failed' ? 'error' : 'idle';
+            if (finishedAt) session.updatedAt = finishedAt;
+            if (group.activeSideChatId === session.id) {
+              group.status = session.status;
+              group.turns = session.turns;
+            }
             emit();
           }
           break;
@@ -603,6 +681,89 @@ function createEmptyDiffState() {
     actionResult: null,
     selectedFilePath: '',
   };
+}
+
+function normalizeSideChatSession(raw, fallbackThreadId = '__draft__') {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const id = (typeof src.id === 'string' && src.id.trim())
+    ? src.id.trim()
+    : ((typeof src.sideChatId === 'string' && src.sideChatId.trim()) ? src.sideChatId.trim() : 'default');
+  const threadId = (typeof src.threadId === 'string' && src.threadId) ? src.threadId : fallbackThreadId;
+  const rawModel = typeof src.model === 'string' ? src.model.trim() : '';
+  const model = rawModel && rawModel !== 'inherit' ? rawModel : null;
+  const rawEffort = typeof src.reasoningEffort === 'string' ? src.reasoningEffort.trim() : '';
+  const reasoningEffort = rawEffort && rawEffort !== 'inherit' && rawEffort !== 'persistent' ? rawEffort : null;
+  return {
+    id,
+    sideChatId: id,
+    threadId,
+    title: typeof src.title === 'string' ? src.title : '',
+    model,
+    reasoningEffort,
+    sideProviderThreadId: src.sideProviderThreadId || null,
+    forkedFromProviderThreadId: src.forkedFromProviderThreadId || null,
+    status: src.status || 'idle',
+    turns: Array.isArray(src.turns) ? src.turns.map(cloneTurn) : [],
+    createdAt: src.createdAt || 0,
+    updatedAt: src.updatedAt || 0,
+  };
+}
+
+function buildSideChatGroupObject(threadId, sessions, activeSideChatId) {
+  const list = sessions.length > 0 ? sessions : [normalizeSideChatSession({ id: 'default', threadId }, threadId)];
+  const active = (activeSideChatId && list.find((s) => s.id === activeSideChatId)) || list[0];
+  return {
+    threadId,
+    activeSideChatId: active.id,
+    sideChatId: active.id,
+    sessions: list,
+    title: active.title,
+    model: active.model,
+    reasoningEffort: active.reasoningEffort,
+    sideProviderThreadId: active.sideProviderThreadId,
+    forkedFromProviderThreadId: active.forkedFromProviderThreadId,
+    status: active.status,
+    turns: active.turns,
+  };
+}
+
+function normalizeSideChatGroup(raw, fallbackThreadId = '__draft__') {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const threadId = (typeof src.threadId === 'string' && src.threadId) ? src.threadId : fallbackThreadId;
+  let sessions;
+  if (Array.isArray(src.sessions) && src.sessions.length > 0) {
+    sessions = src.sessions.map((s) => normalizeSideChatSession(s, threadId));
+  } else {
+    sessions = [normalizeSideChatSession({ ...src, id: src.sideChatId || src.id || 'default' }, threadId)];
+  }
+  const preferredId = src.activeSideChatId || src.sideChatId || sessions[0].id;
+  return buildSideChatGroupObject(threadId, sessions, preferredId);
+}
+
+function getSideChatKey(state) {
+  return state.activeThreadId || '__draft__';
+}
+
+function getActiveSideChatGroup(state) {
+  const key = getSideChatKey(state);
+  const existing = state.sideChatsByThread.get(key);
+  if (!existing) {
+    return buildSideChatGroupObject(key, [normalizeSideChatSession({ id: 'default', threadId: key }, key)], 'default');
+  }
+  if (Array.isArray(existing.sessions) && existing.sessions.length > 0) {
+    return existing;
+  }
+  return normalizeSideChatGroup(existing, key);
+}
+
+function getActiveSideChat(state) {
+  const group = getActiveSideChatGroup(state);
+  return group.sessions.find((s) => s.id === group.activeSideChatId) || group.sessions[0];
+}
+
+function hasAnyRunningSideChat(state) {
+  const group = getActiveSideChatGroup(state);
+  return group.sessions.some((s) => s.status === 'running');
 }
 
 function sortThreads(threads) {
@@ -1323,6 +1484,12 @@ global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   getActiveTurns,
   getActivePendingApprovals,
   getPendingCountForThread,
+  getSideChatKey,
+  getActiveSideChatGroup,
+  getActiveSideChat,
+  hasAnyRunningSideChat,
+  normalizeSideChatSession,
+  normalizeSideChatGroup,
   getThreadTelemetry,
   canUseWorktree,
   getModelRecord,

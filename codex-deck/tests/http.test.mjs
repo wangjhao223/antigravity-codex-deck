@@ -167,6 +167,88 @@ function createMockOrchestrator() {
     async restartProvider() {
       return record('restartProvider', [], { ok: true });
     },
+    getSideChat(id, opts) {
+      return record('getSideChat', [id, opts], {
+        threadId: id,
+        activeSideChatId: opts?.sideChatId || 'sc_default',
+        sideChatId: opts?.sideChatId || 'sc_default',
+        sessions: [{ id: opts?.sideChatId || 'sc_default', sideChatId: opts?.sideChatId || 'sc_default', threadId: id, title: '', model: null, reasoningEffort: null, sideProviderThreadId: null, forkedFromProviderThreadId: null, status: 'idle', turns: [] }],
+        title: '',
+        model: null,
+        reasoningEffort: null,
+        sideProviderThreadId: null,
+        forkedFromProviderThreadId: null,
+        status: 'idle',
+        turns: [],
+      });
+    },
+    createSideChat(id, body) {
+      return record('createSideChat', [id, body], {
+        sideChatId: 'sc_new',
+        sideChat: {
+          threadId: id,
+          activeSideChatId: 'sc_new',
+          sideChatId: 'sc_new',
+          sessions: [],
+          title: body?.title || '',
+          model: body?.model || null,
+          reasoningEffort: body?.reasoningEffort || null,
+          sideProviderThreadId: null,
+          forkedFromProviderThreadId: null,
+          status: 'idle',
+          turns: [],
+        },
+      });
+    },
+    updateSideChat(id, sideChatId, body) {
+      return record('updateSideChat', [id, sideChatId, body], {
+        threadId: id,
+        activeSideChatId: sideChatId,
+        sideChatId,
+        sessions: [],
+        title: body?.title || '',
+        model: body?.model || null,
+        reasoningEffort: body?.reasoningEffort || null,
+        sideProviderThreadId: null,
+        forkedFromProviderThreadId: null,
+        status: 'idle',
+        turns: [],
+      });
+    },
+    async deleteSideChat(id, sideChatId) {
+      return record('deleteSideChat', [id, sideChatId], {
+        threadId: id,
+        activeSideChatId: 'sc_default',
+        sideChatId: 'sc_default',
+        sessions: [],
+        title: '',
+        model: null,
+        reasoningEffort: null,
+        sideProviderThreadId: null,
+        forkedFromProviderThreadId: null,
+        status: 'idle',
+        turns: [],
+      });
+    },
+    async startSideChatTurn(id, body) {
+      return record('startSideChatTurn', [id, body], {
+        turnId: 'sturn-1',
+        sideChatId: body?.sideChatId || 'sc_default',
+        sideChat: { threadId: id, activeSideChatId: body?.sideChatId || 'sc_default', sideChatId: body?.sideChatId || 'sc_default', sessions: [], turns: [] },
+      });
+    },
+    async abortSideChatTurn(id, opts) {
+      return record('abortSideChatTurn', [id, opts], { ok: true });
+    },
+    async resetSideChat(id, opts) {
+      return record('resetSideChat', [id, opts], {
+        threadId: id,
+        activeSideChatId: opts?.sideChatId || 'sc_default',
+        sideChatId: opts?.sideChatId || 'sc_default',
+        sessions: [],
+        turns: [],
+      });
+    },
   };
 }
 
@@ -808,5 +890,127 @@ describe('HTTP + SSE sidecar server', () => {
     } finally {
       await openerServer.close();
     }
+  });
+
+  it('serves authenticated side-chat session CRUD and forwards sideChatId on legacy routes', async () => {
+    const authHeaders = {
+      'x-sidecar-token': TOKEN,
+      'Content-Type': 'application/json',
+    };
+
+    // Unauthenticated checks
+    const unauthCreate = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Side A' }),
+    });
+    assert.equal(unauthCreate.status, 401);
+
+    const unauthPatch = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions/sc_1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'm-1' }),
+    });
+    assert.equal(unauthPatch.status, 401);
+
+    const unauthDelete = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions/sc_1`, {
+      method: 'DELETE',
+    });
+    assert.equal(unauthDelete.status, 401);
+
+    // GET with query sideChatId
+    const getRes = await fetch(`${started.origin}/api/threads/t-1/side-chat?sideChatId=sc_2`, {
+      headers: { 'x-sidecar-token': TOKEN },
+    });
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.activeSideChatId, 'sc_2');
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'getSideChat',
+      args: ['t-1', { sideChatId: 'sc_2' }],
+    });
+
+    // POST /sessions -> 201
+    const createRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ title: 'Alt', model: 'gpt-alt', reasoningEffort: 'high' }),
+    });
+    assert.equal(createRes.status, 201);
+    const createBody = await createRes.json();
+    assert.equal(createBody.sideChatId, 'sc_new');
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'createSideChat',
+      args: ['t-1', { title: 'Alt', model: 'gpt-alt', reasoningEffort: 'high' }],
+    });
+
+    // PATCH /sessions/:sideChatId -> 200
+    const patchRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions/sc_new`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ model: 'gpt-v2', reasoningEffort: 'medium', select: true }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'updateSideChat',
+      args: ['t-1', 'sc_new', { model: 'gpt-v2', reasoningEffort: 'medium', select: true }],
+    });
+
+    // POST /turns with sideChatId
+    const turnRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/turns`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ sideChatId: 'sc_new', prompt: 'hi' }),
+    });
+    assert.equal(turnRes.status, 202);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'startSideChatTurn',
+      args: ['t-1', { sideChatId: 'sc_new', prompt: 'hi' }],
+    });
+
+    // POST /abort with sideChatId and without body
+    const abortRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/abort`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ sideChatId: 'sc_new' }),
+    });
+    assert.equal(abortRes.status, 200);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'abortSideChatTurn',
+      args: ['t-1', { sideChatId: 'sc_new' }],
+    });
+
+    const abortNoBodyRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/abort`, {
+      method: 'POST',
+      headers: { 'x-sidecar-token': TOKEN },
+    });
+    assert.equal(abortNoBodyRes.status, 200);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'abortSideChatTurn',
+      args: ['t-1', { sideChatId: null }],
+    });
+
+    // POST /reset with sideChatId
+    const resetRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/reset`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ sideChatId: 'sc_new' }),
+    });
+    assert.equal(resetRes.status, 200);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'resetSideChat',
+      args: ['t-1', { sideChatId: 'sc_new' }],
+    });
+
+    // DELETE /sessions/:sideChatId -> 200
+    const deleteRes = await fetch(`${started.origin}/api/threads/t-1/side-chat/sessions/sc_new`, {
+      method: 'DELETE',
+      headers: { 'x-sidecar-token': TOKEN },
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.deepEqual(orchestrator.calls.at(-1), {
+      name: 'deleteSideChat',
+      args: ['t-1', 'sc_new'],
+    });
   });
 });

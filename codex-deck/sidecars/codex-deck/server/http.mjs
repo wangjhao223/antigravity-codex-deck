@@ -392,7 +392,35 @@ const API_ROUTES = [
     method: 'GET',
     pattern: /^\/api\/threads\/([^/]+)\/side-chat$/,
     status: 200,
-    handler: ({ match, orchestrator }) => orchestrator.getSideChat(decodePathParam(match[1])),
+    handler: ({ url, match, orchestrator }) => {
+      const sideChatId = url.searchParams.get('sideChatId') || null;
+      return orchestrator.getSideChat(decodePathParam(match[1]), { sideChatId });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/sessions$/,
+    status: 201,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.createSideChat(decodePathParam(match[1]), body);
+    },
+  },
+  {
+    method: 'PATCH',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/sessions\/([^/]+)$/,
+    status: 200,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.updateSideChat(decodePathParam(match[1]), decodePathParam(match[2]), body);
+    },
+  },
+  {
+    method: 'DELETE',
+    pattern: /^\/api\/threads\/([^/]+)\/side-chat\/sessions\/([^/]+)$/,
+    status: 200,
+    handler: ({ match, orchestrator }) =>
+      orchestrator.deleteSideChat(decodePathParam(match[1]), decodePathParam(match[2])),
   },
   {
     method: 'POST',
@@ -407,13 +435,23 @@ const API_ROUTES = [
     method: 'POST',
     pattern: /^\/api\/threads\/([^/]+)\/side-chat\/abort$/,
     status: 200,
-    handler: ({ match, orchestrator }) => orchestrator.abortSideChatTurn(decodePathParam(match[1])),
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.abortSideChatTurn(decodePathParam(match[1]), {
+        sideChatId: body.sideChatId || null,
+      });
+    },
   },
   {
     method: 'POST',
     pattern: /^\/api\/threads\/([^/]+)\/side-chat\/reset$/,
     status: 200,
-    handler: ({ match, orchestrator }) => orchestrator.resetSideChat(decodePathParam(match[1])),
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.resetSideChat(decodePathParam(match[1]), {
+        sideChatId: body.sideChatId || null,
+      });
+    },
   },
   {
     method: 'GET',

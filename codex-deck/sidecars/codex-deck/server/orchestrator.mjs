@@ -82,7 +82,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
   const resolvedDataDir = dataDir ?? store.getDataDir();
   const activeTurns = new Map();
   const pendingApprovals = new Map();
-  const sideChats = new Map(); // threadId -> { threadId, sideProviderThreadId, forkedFromProviderThreadId, status, turns, active }
+  const sideChats = new Map(); // threadKey -> { threadId: threadKey, activeSideChatId: string, seq: number, sessions: Map<string, SideChatSession> }
   const threadGoals = new Map(); // threadId -> ThreadGoal | null
   let shutdownPromise = null;
 
@@ -677,6 +677,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       }
     }
 
+    await cleanupThreadSideChats(id);
     threadGoals.delete(id);
     store.deleteThread(id);
     bus.broadcast('thread_deleted', { threadId: id });
@@ -1274,14 +1275,17 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       })
     );
 
-    for (const session of sideChats.values()) {
-      if (session.active) {
-        session.active.abortRequested = true;
-        session.active = null;
-        session.status = 'idle';
+    for (const group of sideChats.values()) {
+      for (const session of group.sessions.values()) {
+        if (session.active) {
+          session.active.abortRequested = true;
+          session.active.settled = true;
+          session.active = null;
+          session.status = 'idle';
+        }
+        session.sideProviderThreadId = null;
+        session.forkedFromProviderThreadId = null;
       }
-      session.sideProviderThreadId = null;
-      session.forkedFromProviderThreadId = null;
     }
 
     pendingApprovals.clear();
@@ -1347,6 +1351,14 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
         })
       );
 
+      const sideCleanupTasks = [];
+      for (const group of sideChats.values()) {
+        for (const session of group.sessions.values()) {
+          sideCleanupTasks.push(cleanupSideChatSession(session));
+        }
+      }
+      await Promise.all(sideCleanupTasks);
+
       pendingApprovals.clear();
       await provider.shutdown?.();
       store.flushAll();
@@ -1383,39 +1395,229 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     return { files: searchWorkspaceFilesFallback({ root: resolvedRoot, query, limit: 20 }) };
   }
 
-  function serializeSideChat(session) {
-    return {
-      threadId: session.threadId,
-      sideProviderThreadId: session.sideProviderThreadId,
-      forkedFromProviderThreadId: session.forkedFromProviderThreadId,
-      status: session.status,
-      turns: session.turns,
-    };
+  function normalizeSideChatTitle(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/\s+/g, ' ').slice(0, 28);
   }
 
-  function getOrCreateSideChat(threadId) {
-    const key = threadId || '__draft__';
-    let session = sideChats.get(key);
-    if (!session) {
-      session = {
-        threadId: key,
-        sideProviderThreadId: null,
-        forkedFromProviderThreadId: null,
-        status: 'idle',
-        turns: [],
-        active: null,
-      };
-      sideChats.set(key, session);
-    }
+  function normalizeSideChatModel(raw) {
+    if (raw === null || raw === undefined || typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'inherit') return null;
+    return trimmed;
+  }
+
+  function normalizeSideChatEffort(raw) {
+    if (raw === null || raw === undefined || typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'inherit' || trimmed === 'persistent') return null;
+    return trimmed;
+  }
+
+  function createSideChatSession(group, { title = '', model = null, reasoningEffort = null } = {}) {
+    const now = Date.now();
+    const id = `sc_${randomUUID().slice(0, 8)}`;
+    group.seq += 1;
+    const session = {
+      id,
+      threadId: group.threadId,
+      title: normalizeSideChatTitle(title),
+      model: normalizeSideChatModel(model),
+      reasoningEffort: normalizeSideChatEffort(reasoningEffort),
+      sideProviderThreadId: null,
+      forkedFromProviderThreadId: null,
+      status: 'idle',
+      turns: [],
+      active: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    group.sessions.set(id, session);
     return session;
   }
 
-  function getSideChat(threadId) {
-    const session = getOrCreateSideChat(threadId);
-    return serializeSideChat(session);
+  function serializeSideChatSession(session) {
+    return {
+      id: session.id,
+      sideChatId: session.id,
+      threadId: session.threadId,
+      title: session.title,
+      model: session.model,
+      reasoningEffort: session.reasoningEffort,
+      sideProviderThreadId: session.sideProviderThreadId,
+      forkedFromProviderThreadId: session.forkedFromProviderThreadId,
+      status: session.status,
+      turns: Array.isArray(session.turns) ? [...session.turns] : [],
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    };
   }
 
-  async function startSideChatTurn(threadId, { prompt = '', attachments = [], cwd: fallbackCwd = '', model: fallbackModel = 'default', reasoningEffort: fallbackEffort = '' } = {}) {
+  function serializeSideChatGroup(group, preferredSideChatId = null) {
+    if (!group.sessions.size) {
+      const initial = createSideChatSession(group);
+      group.activeSideChatId = initial.id;
+    }
+    const active =
+      (preferredSideChatId && group.sessions.get(preferredSideChatId)) ||
+      (group.activeSideChatId && group.sessions.get(group.activeSideChatId)) ||
+      group.sessions.values().next().value;
+    const activeSerialized = serializeSideChatSession(active);
+    return {
+      threadId: group.threadId,
+      activeSideChatId: active.id,
+      sideChatId: active.id,
+      sessions: Array.from(group.sessions.values()).map(serializeSideChatSession),
+      // Backwards-compatible top-level mirrors of active session:
+      title: active.title,
+      model: active.model,
+      reasoningEffort: active.reasoningEffort,
+      sideProviderThreadId: active.sideProviderThreadId,
+      forkedFromProviderThreadId: active.forkedFromProviderThreadId,
+      status: active.status,
+      turns: activeSerialized.turns,
+    };
+  }
+
+  function getOrCreateSideChatGroup(threadId) {
+    const key = threadId || '__draft__';
+    let group = sideChats.get(key);
+    if (!group) {
+      group = {
+        threadId: key,
+        activeSideChatId: null,
+        seq: 0,
+        sessions: new Map(),
+      };
+      const initial = createSideChatSession(group);
+      group.activeSideChatId = initial.id;
+      sideChats.set(key, group);
+    } else if (group.sessions.size === 0) {
+      const initial = createSideChatSession(group);
+      group.activeSideChatId = initial.id;
+    }
+    return group;
+  }
+
+  async function abortSideChatSession(session) {
+    if (!session || !session.active || session.active.settled) {
+      return { ok: true };
+    }
+    session.active.abortRequested = true;
+    await provider.abortSideTurn?.({
+      sideProviderThreadId: session.sideProviderThreadId,
+      providerTurnId: session.active.providerTurnId,
+    }).catch(() => {});
+    return { ok: true };
+  }
+
+  async function cleanupSideChatSession(session) {
+    if (!session) return;
+    if (session.active && !session.active.settled) {
+      await abortSideChatSession(session);
+      if (session.active) {
+        session.active.settled = true;
+        session.active = null;
+      }
+      session.status = 'idle';
+    }
+    if (session.sideProviderThreadId) {
+      const sideProviderThreadId = session.sideProviderThreadId;
+      session.sideProviderThreadId = null;
+      session.forkedFromProviderThreadId = null;
+      await provider.closeSideThread?.({ sideProviderThreadId }).catch(() => {});
+    }
+  }
+
+  async function cleanupThreadSideChats(threadId) {
+    const key = threadId || '__draft__';
+    const group = sideChats.get(key);
+    if (!group) return;
+    sideChats.delete(key);
+    await Promise.all(
+      Array.from(group.sessions.values()).map((session) => cleanupSideChatSession(session))
+    );
+  }
+
+  function getSideChat(threadId, { sideChatId = null } = {}) {
+    const group = getOrCreateSideChatGroup(threadId);
+    return serializeSideChatGroup(group, sideChatId);
+  }
+
+  function createSideChat(threadId, { title = '', model = null, reasoningEffort = null } = {}) {
+    const key = threadId || '__draft__';
+    if (key !== '__draft__' && !store.getThread(key)) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    const group = getOrCreateSideChatGroup(key);
+    const session = createSideChatSession(group, { title, model, reasoningEffort });
+    group.activeSideChatId = session.id;
+    const payload = serializeSideChatGroup(group);
+    bus.broadcast('side_chat_updated', payload);
+    return { sideChatId: session.id, sideChat: payload };
+  }
+
+  function updateSideChat(threadId, sideChatId, { title, model, reasoningEffort, select = false } = {}) {
+    const key = threadId || '__draft__';
+    const group = sideChats.get(key);
+    const session = sideChatId ? group?.sessions.get(sideChatId) : null;
+    if (!session) {
+      throw httpError(404, 'Side chat not found', 'SIDE_CHAT_NOT_FOUND');
+    }
+    if (typeof title === 'string') {
+      session.title = normalizeSideChatTitle(title);
+    }
+    if (model !== undefined) {
+      session.model = normalizeSideChatModel(model);
+    }
+    if (reasoningEffort !== undefined) {
+      session.reasoningEffort = normalizeSideChatEffort(reasoningEffort);
+    }
+    if (select === true) {
+      group.activeSideChatId = sideChatId;
+    }
+    session.updatedAt = Date.now();
+    bus.broadcast('side_chat_updated', serializeSideChatGroup(group));
+    return serializeSideChatGroup(group, sideChatId);
+  }
+
+  async function deleteSideChat(threadId, sideChatId) {
+    const key = threadId || '__draft__';
+    const group = sideChats.get(key);
+    if (!group) {
+      return serializeSideChatGroup(getOrCreateSideChatGroup(key));
+    }
+    const session = sideChatId ? group.sessions.get(sideChatId) : null;
+    if (!session) {
+      return serializeSideChatGroup(group);
+    }
+    await cleanupSideChatSession(session);
+    group.sessions.delete(sideChatId);
+    if (group.sessions.size === 0) {
+      const fresh = createSideChatSession(group);
+      group.activeSideChatId = fresh.id;
+    } else if (group.activeSideChatId === sideChatId) {
+      const remainingIds = Array.from(group.sessions.keys());
+      group.activeSideChatId = remainingIds[remainingIds.length - 1];
+    }
+    const payload = serializeSideChatGroup(group);
+    bus.broadcast('side_chat_updated', payload);
+    return payload;
+  }
+
+  async function startSideChatTurn(
+    threadId,
+    {
+      sideChatId = null,
+      prompt = '',
+      attachments = [],
+      cwd: fallbackCwd = '',
+      model: fallbackModel = 'default',
+      modelOverride = undefined,
+      reasoningEffort: fallbackEffort = '',
+      reasoningEffortOverride = undefined,
+    } = {}
+  ) {
     const key = threadId || '__draft__';
     const mainThread = key !== '__draft__' ? store.getThread(key) : null;
     if (key !== '__draft__' && !mainThread) {
@@ -1432,13 +1634,29 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       throw httpError(501, '当前兼容模式不支持原生侧边聊天', 'UNSUPPORTED');
     }
 
-    const session = getOrCreateSideChat(key);
+    const group = getOrCreateSideChatGroup(key);
+    let session;
+    if (sideChatId) {
+      session = group.sessions.get(sideChatId);
+      if (!session) {
+        throw httpError(404, 'Side chat not found', 'SIDE_CHAT_NOT_FOUND');
+      }
+    } else {
+      session =
+        (group.activeSideChatId && group.sessions.get(group.activeSideChatId)) ||
+        group.sessions.values().next().value;
+    }
+
     if (session.status === 'running' || (session.active && !session.active.settled)) {
       throw httpError(409, '侧边聊天正在回复中，请稍候或先中止', 'SIDE_CHAT_BUSY');
     }
 
+    group.activeSideChatId = session.id;
     const turnId = randomUUID();
     const now = Date.now();
+    if (!session.title && promptStr.trim()) {
+      session.title = normalizeSideChatTitle(promptStr);
+    }
     const turn = {
       id: turnId,
       prompt: promptStr,
@@ -1449,6 +1667,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     };
     session.turns.push(turn);
     session.status = 'running';
+    session.updatedAt = now;
 
     const active = {
       turnId,
@@ -1458,12 +1677,14 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     };
     session.active = active;
 
-    bus.broadcast('side_chat_updated', serializeSideChat(session));
+    bus.broadcast('side_chat_updated', serializeSideChatGroup(group));
 
     const finalizeSideTurn = (result = {}) => {
       if (active.settled) return;
       active.settled = true;
-      session.active = null;
+      if (session.active === active) {
+        session.active = null;
+      }
       const finishedAt = Date.now();
       const status = result.status || 'completed';
       turn.status = status;
@@ -1472,20 +1693,25 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
         turn.error = result.error || active.lastError;
       }
       session.status = status === 'failed' ? 'error' : 'idle';
+      session.updatedAt = finishedAt;
       bus.broadcast('side_chat_done', {
         threadId: key,
+        sideChatId: session.id,
         turnId,
         status,
         finishedAt,
         ...(turn.error ? { error: turn.error } : {}),
       });
-      bus.broadcast('side_chat_updated', serializeSideChat(session));
+      bus.broadcast('side_chat_updated', serializeSideChatGroup(group));
     };
 
     const parentProviderThreadId = mainThread?.providerThreadId || null;
     const effectiveCwd = mainThread?.cwd || fallbackCwd || store.listProjects()[0]?.rootPath || null;
-    const effectiveModel = mainThread?.model || fallbackModel || 'default';
-    const effectiveEffort = mainThread?.reasoningEffort || fallbackEffort || '';
+    const resolvedModelOverride = normalizeSideChatModel(modelOverride);
+    const resolvedEffortOverride = normalizeSideChatEffort(reasoningEffortOverride);
+    const effectiveModel = resolvedModelOverride || session.model || mainThread?.model || fallbackModel || 'default';
+    const rawEffectiveEffort = resolvedEffortOverride || session.reasoningEffort || mainThread?.reasoningEffort || fallbackEffort || '';
+    const effectiveEffort = rawEffectiveEffort === 'persistent' ? 'medium' : rawEffectiveEffort;
 
     Promise.resolve(
       provider.startSideTurn({
@@ -1497,12 +1723,13 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
         prompt: promptStr,
         attachments: normalizedAttachments,
         onSideProviderThreadId(sideId) {
-          if (!sideId) return;
+          if (!sideId || active.settled) return;
           session.sideProviderThreadId = sideId;
           if (!session.forkedFromProviderThreadId && parentProviderThreadId) {
             session.forkedFromProviderThreadId = parentProviderThreadId;
           }
-          bus.broadcast('side_chat_updated', serializeSideChat(session));
+          session.updatedAt = Date.now();
+          bus.broadcast('side_chat_updated', serializeSideChatGroup(group));
         },
         onProviderTurnId(providerTurnId) {
           if (providerTurnId && !active.settled) {
@@ -1517,7 +1744,8 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
             ...rawEvent,
           };
           turn.events.push(event);
-          bus.broadcast('side_chat_event', { threadId: key, turnId, event });
+          session.updatedAt = event.ts;
+          bus.broadcast('side_chat_event', { threadId: key, sideChatId: session.id, turnId, event });
         },
         onUsage(usage) {
           if (!active.settled && usage) {
@@ -1536,35 +1764,39 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       finalizeSideTurn({ status: 'failed', error: err?.message || String(err || 'Failed to start side chat') });
     });
 
-    return { turnId, sideChat: serializeSideChat(session) };
+    return { turnId, sideChatId: session.id, sideChat: serializeSideChatGroup(group) };
   }
 
-  async function abortSideChatTurn(threadId) {
+  async function abortSideChatTurn(threadId, { sideChatId = null } = {}) {
     const key = threadId || '__draft__';
-    const session = sideChats.get(key);
-    if (!session || !session.active || session.active.settled) {
-      return { ok: true };
-    }
-    await provider.abortSideTurn?.({
-      sideProviderThreadId: session.sideProviderThreadId,
-      providerTurnId: session.active.providerTurnId,
-    }).catch(() => {});
-    return { ok: true };
+    const group = sideChats.get(key);
+    if (!group) return { ok: true };
+    const session = sideChatId
+      ? group.sessions.get(sideChatId)
+      : group.activeSideChatId
+        ? group.sessions.get(group.activeSideChatId)
+        : group.sessions.values().next().value;
+    return abortSideChatSession(session);
   }
 
-  async function resetSideChat(threadId) {
+  async function resetSideChat(threadId, { sideChatId = null } = {}) {
     const key = threadId || '__draft__';
-    const session = sideChats.get(key);
+    const group = getOrCreateSideChatGroup(key);
+    const session = sideChatId
+      ? group.sessions.get(sideChatId)
+      : group.activeSideChatId
+        ? group.sessions.get(group.activeSideChatId)
+        : group.sessions.values().next().value;
     if (session) {
-      if (session.active && !session.active.settled) {
-        await abortSideChatTurn(key);
-      }
-      if (session.sideProviderThreadId) {
-        await provider.closeSideThread?.({ sideProviderThreadId: session.sideProviderThreadId }).catch(() => {});
-      }
-      sideChats.delete(key);
+      await cleanupSideChatSession(session);
+      session.turns = [];
+      session.title = '';
+      session.sideProviderThreadId = null;
+      session.forkedFromProviderThreadId = null;
+      session.status = 'idle';
+      session.updatedAt = Date.now();
     }
-    const fresh = serializeSideChat(getOrCreateSideChat(key));
+    const fresh = serializeSideChatGroup(group);
     bus.broadcast('side_chat_updated', fresh);
     return fresh;
   }
@@ -1798,6 +2030,9 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     uploadFile,
     searchWorkspaceFiles,
     getSideChat,
+    createSideChat,
+    updateSideChat,
+    deleteSideChat,
     startSideChatTurn,
     abortSideChatTurn,
     resetSideChat,
