@@ -23,7 +23,7 @@
   --cd-user-bubble-fg: #142030;
 
   --cd-font-sans: "PingFang SC", "SF Pro Text", -apple-system, "Noto Sans SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  --cd-font-mono: "Cascadia Mono", "Ubuntu Sans Mono", "Google Sans Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --cd-font-mono: "Cascadia Mono", "Ubuntu Sans Mono", "Google Sans Code", "JetBrains Mono", Consolas, "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", ui-monospace, monospace;
 
   /* Antigravity type scale (+1 step for comfortable readability) */
   --text-2xs: 12px;
@@ -45,7 +45,7 @@
   --cd-code-bg: #f6f8fa;
   --cd-code-head: #eef1f5;
   --cd-code-border: rgba(27, 31, 36, 0.11);
-  --cd-code-gutter: #8c959f;
+  --cd-code-gutter: #6e7781;
   --cd-diff-add-bg: rgba(46, 160, 67, 0.12);
   --cd-diff-add-fg: #1a7f37;
   --cd-diff-del-bg: rgba(248, 81, 73, 0.12);
@@ -53,7 +53,7 @@
   --cd-diff-hunk-bg: rgba(9, 105, 218, 0.08);
   --cd-diff-hunk-fg: #0550ae;
   --cd-diff-meta-fg: #57606a;
-  --hl-cm: #6e7781;
+  --hl-cm: #57606a;
   --hl-kw: #cf222e;
   --hl-str: #0a3069;
   --hl-num: #0550ae;
@@ -179,7 +179,7 @@ body.vscode-light {
   --cd-code-bg: #f6f8fa;
   --cd-code-head: #eef1f5;
   --cd-code-border: rgba(27, 31, 36, 0.11);
-  --cd-code-gutter: #8c959f;
+  --cd-code-gutter: #6e7781;
   --cd-diff-add-bg: rgba(46, 160, 67, 0.12);
   --cd-diff-add-fg: #1a7f37;
   --cd-diff-del-bg: rgba(248, 81, 73, 0.12);
@@ -187,7 +187,7 @@ body.vscode-light {
   --cd-diff-hunk-bg: rgba(9, 105, 218, 0.08);
   --cd-diff-hunk-fg: #0550ae;
   --cd-diff-meta-fg: #57606a;
-  --hl-cm: #6e7781;
+  --hl-cm: #57606a;
   --hl-kw: #cf222e;
   --hl-str: #0a3069;
   --hl-num: #0550ae;
@@ -215,7 +215,7 @@ body {
   overflow: hidden;
   font-family: var(--cd-font-sans);
   font-size: var(--text-base);
-  font-weight: 460;
+  font-weight: 480;
   font-optical-sizing: auto;
   font-synthesis-weight: auto;
   line-height: 1.55;
@@ -223,6 +223,13 @@ body {
   color: var(--foreground, var(--cd-fb-foreground));
   -webkit-font-smoothing: auto;
   text-rendering: auto;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--cd-font-mono);
 }
 
 .app-shell {
@@ -2907,7 +2914,7 @@ details[open] > summary .ui-icon-chevron {
 /* Markdown Content (Antigravity editorial prose style) */
 .event-markdown {
   font-size: var(--text-base);
-  font-weight: 460;
+  font-weight: 480;
   line-height: 1.72;
   min-width: 0;
   max-width: 100%;
@@ -3607,7 +3614,8 @@ body.vscode-light .md-link {
   overflow-x: auto;
   white-space: normal;
   font-family: var(--cd-font-mono);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 460;
   line-height: 1.62;
   tab-size: 2;
   color: var(--fg);
@@ -3616,6 +3624,9 @@ body.vscode-light .md-link {
 .md-code-block pre code {
   display: block;
   min-width: max-content;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
 }
 
 .md-code-line {
@@ -3727,7 +3738,7 @@ body.vscode-light .md-link {
 }
 
 /* Syntax highlight tokens */
-.hl-cm { color: var(--hl-cm); font-style: italic; }
+.hl-cm { color: var(--hl-cm); font-style: normal; }
 .hl-kw { color: var(--hl-kw); }
 .hl-str { color: var(--hl-str); }
 .hl-num { color: var(--hl-num); }
