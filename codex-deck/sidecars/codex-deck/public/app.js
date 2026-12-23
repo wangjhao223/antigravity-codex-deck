@@ -3992,13 +3992,83 @@ function renderThinkingInlineHtml(block) {
   `;
 }
 
-function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock) {
-  const parts = [];
+function computeProcessTraceStats(items = []) {
+  let thinkingCount = 0;
+  let activityCount = 0;
+  let totalDurationMs = 0;
+  let hasRunning = false;
+  let hasError = false;
+
+  for (const entry of items) {
+    const b = entry?.block || entry;
+    if (!b) continue;
+    if (b.kind === 'thinking') {
+      thinkingCount += 1;
+      if (b.streaming) hasRunning = true;
+    } else if (b.kind === 'activity_group') {
+      const stepCount = Array.isArray(b.items) ? b.items.length : 1;
+      activityCount += stepCount > 0 ? stepCount : 1;
+      let dur = Number(b.durationMs);
+      if (!Number.isFinite(dur) || dur <= 0) {
+        const started = Number(b.startedAt || 0);
+        const finished = Number(b.finishedAt || 0);
+        dur = finished > started && started > 0 ? (finished - started) : 0;
+      }
+      if (dur > 0) totalDurationMs += dur;
+      if (b.isRunning) hasRunning = true;
+      if (b.hasError) hasError = true;
+    }
+  }
+
+  return { thinkingCount, activityCount, totalDurationMs, hasRunning, hasError };
+}
+
+function renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix = false } = {}) {
+  const { thinkingCount, activityCount, totalDurationMs, hasRunning, hasError } = computeProcessTraceStats(items);
+  let summaryText = '';
+  if (thinkingCount >= 2 && activityCount > 0) {
+    summaryText = isLivePrefix
+      ? `已完成 ${thinkingCount} 轮思考 · ${activityCount} 项步骤`
+      : `思考 ${thinkingCount} 轮 · 执行 ${activityCount} 项步骤`;
+  } else if (thinkingCount >= 2 && activityCount === 0) {
+    summaryText = isLivePrefix
+      ? `已完成 ${thinkingCount} 轮思考`
+      : `思考了 ${thinkingCount} 轮`;
+  } else if (activityCount > 0) {
+    summaryText = isLivePrefix && thinkingCount === 1
+      ? `已完成 1 轮思考 · ${activityCount} 项步骤`
+      : `完成了 ${activityCount} 项步骤`;
+  } else {
+    summaryText = `思考了 ${Math.max(1, thinkingCount)} 轮`;
+  }
+
+  const durationLabel = totalDurationMs >= 1000 ? formatWorkDuration(totalDurationMs) : '';
+  const fullLabel = durationLabel ? `${summaryText} · ${durationLabel}` : summaryText;
+  const isOpen = Boolean(traceKey && state?.expandedKeys?.has(traceKey));
+
+  return `
+    <details class="process-trace-fold${isLivePrefix ? ' is-live-prefix' : ''}${hasRunning ? ' is-running' : ''}" data-block-key="${escapeHtml(traceKey)}"${isOpen ? ' open' : ''}>
+      <summary class="process-trace-summary" title="${escapeHtml(fullLabel)}">
+        <span class="process-trace-fold-icon" aria-hidden="true">${ICONS.spark}</span>
+        ${hasRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
+        <span class="process-trace-fold-label">${escapeHtml(fullLabel)}</span>
+        ${!hasRunning && hasError ? '<span class="activity-error-note">含失败步骤</span>' : ''}
+        ${ICONS.chevron}
+      </summary>
+      <div class="process-trace-body">
+        ${items.map((x) => x.html).join('')}
+      </div>
+    </details>
+  `;
+}
+
+function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock, { tracePrefix = 'turn', isTurnActive = false, state = null } = {}) {
+  const segments = [];
   let processBuffer = [];
 
   const flushProcessBuffer = () => {
     if (processBuffer.length === 0) return;
-    parts.push(`<div class="process-trace">${processBuffer.join('')}</div>`);
+    segments.push({ type: 'process', items: processBuffer });
     processBuffer = [];
   };
 
@@ -4006,13 +4076,47 @@ function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock) {
     const html = renderBlock(block);
     if (!html) continue;
     if (block.kind === 'thinking' || block.kind === 'activity_group') {
-      processBuffer.push(html);
+      processBuffer.push({ block, html });
     } else {
       flushProcessBuffer();
-      parts.push(html);
+      segments.push({ type: 'other', html });
     }
   }
   flushProcessBuffer();
+
+  const parts = [];
+  let traceIndex = 0;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg.type !== 'process') {
+      parts.push(seg.html);
+      continue;
+    }
+
+    const items = seg.items;
+    const isTrailing = i === segments.length - 1;
+    const isLiveTail = isTurnActive && isTrailing;
+    const traceKey = `${tracePrefix}:trace:${traceIndex}`;
+    traceIndex += 1;
+
+    const { thinkingCount } = computeProcessTraceStats(items);
+    if (items.length <= 2 && (thinkingCount < 2 || isLiveTail)) {
+      // Case A: Small trace (or 2-item live tail) stays inline
+      parts.push(`<div class="process-trace">${items.map((x) => x.html).join('')}</div>`);
+    } else if (isLiveTail && items.length >= 3) {
+      // Case B: Live multi-round tail — fold earlier items, keep latest block visible
+      const earlier = items.slice(0, -1);
+      const latest = items[items.length - 1];
+      const foldHtml = renderFoldedProcessTraceHtml(earlier, traceKey, state, { isLivePrefix: true });
+      parts.push(`<div class="process-trace">${foldHtml}${latest.html}</div>`);
+    } else {
+      // Case C: Completed / historical multi-round trace
+      const foldHtml = renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix: false });
+      parts.push(`<div class="process-trace">${foldHtml}</div>`);
+    }
+  }
+
   return parts.join('');
 }
 
@@ -4050,6 +4154,10 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
       return renderActivityGroupHtml(block, state, turn, totalActivityGroups);
     }
     return '';
+  }, {
+    tracePrefix: `turn:${turn.id}`,
+    isTurnActive,
+    state,
   });
 
   const hasPendingQuestion = activeApprovals.some(
@@ -5136,7 +5244,7 @@ function renderSidebarStatusDock(state) {
   `;
 }
 
-function renderSideChatMessagesHtml(sideChat) {
+function renderSideChatMessagesHtml(sideChat, state = null) {
   const turns = Array.isArray(sideChat?.turns) ? sideChat.turns : [];
   if (turns.length === 0) {
     return `
@@ -5153,6 +5261,10 @@ function renderSideChatMessagesHtml(sideChat) {
       if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
       if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
       return '';
+    }, {
+      tracePrefix: `side:${turn.id}`,
+      isTurnActive: isRunning,
+      state,
     });
     return `
       <div class="side-turn">
@@ -5195,6 +5307,10 @@ function renderSubagentDetailHtml(state) {
         if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
         if (b.kind === 'activity_group') return renderActivityGroupHtml(b, state, turn, totalGroups);
         return '';
+      }, {
+        tracePrefix: `sub:${ins.agentThreadId}:${turn.id}`,
+        isTurnActive: isRunning,
+        state,
       });
       const dur = formatWorkDuration(turn.durationMs || (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : 0));
       return `
@@ -5283,7 +5399,7 @@ function renderDiffDrawer(state) {
     const existingCtx = els.diffDrawer.querySelector('#side-chat-ctx-pill');
     if (existingFeed && existingAction) {
       const nearBottom = existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 64;
-      existingFeed.innerHTML = renderSideChatMessagesHtml(sideChat);
+      existingFeed.innerHTML = renderSideChatMessagesHtml(sideChat, state);
       if (nearBottom) {
         existingFeed.scrollTop = existingFeed.scrollHeight;
       }
@@ -5311,7 +5427,7 @@ function renderDiffDrawer(state) {
         }</span>
       </div>
       <div id="side-chat-messages" class="side-chat-messages">
-        ${renderSideChatMessagesHtml(sideChat)}
+        ${renderSideChatMessagesHtml(sideChat, state)}
       </div>
       <div class="side-chat-composer">
         <textarea id="side-chat-input" class="side-chat-textarea" rows="2" placeholder="顺便问一句（Enter 发送，Shift+Enter 换行）...">${escapeHtml(sideChatDraftText)}</textarea>
@@ -5953,7 +6069,7 @@ function bindGlobalEvents() {
   };
 
   // Capture <details> toggle events so open blocks remain open across streaming updates
-  on(els.chatContent, 'toggle', (ev) => {
+  const handleDetailsToggle = (ev) => {
     const detailsEl = ev.target;
     if (!(detailsEl instanceof HTMLDetailsElement)) return;
     const key = detailsEl.getAttribute('data-block-key');
@@ -5964,7 +6080,9 @@ function bindGlobalEvents() {
     } else {
       expanded.delete(key);
     }
-  }, true);
+  };
+  on(els.chatContent, 'toggle', handleDetailsToggle, true);
+  on(els.diffDrawer, 'toggle', handleDetailsToggle, true);
 
   on(els.chatScroll, 'scroll', () => {
     autoScrollEnabled = isNearBottom(els.chatScroll);

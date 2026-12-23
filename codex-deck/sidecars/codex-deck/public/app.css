@@ -2197,6 +2197,96 @@ details[open] > summary .ui-icon-chevron {
   max-width: 100%;
 }
 
+/* Folded multi-round process trace summary row */
+.process-trace-fold {
+  border: none;
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.process-trace-summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 0;
+  font-size: var(--text-2xs);
+  font-weight: 480;
+  line-height: 1.42;
+  color: var(--muted);
+  user-select: none;
+  border-radius: var(--r-sm);
+  max-width: 100%;
+  transition: color 0.12s ease;
+}
+
+.process-trace-summary::-webkit-details-marker {
+  display: none;
+}
+
+.process-trace-summary:hover {
+  color: var(--fg);
+}
+
+.process-trace-fold-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.process-trace-summary .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.process-trace-summary .cmd-status-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.process-trace-summary .ui-icon-chevron {
+  width: 12px;
+  height: 12px;
+  opacity: 0.65;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.process-trace-fold[open] > .process-trace-summary .ui-icon-chevron {
+  transform: rotate(90deg);
+  opacity: 1;
+}
+
+.process-trace-fold-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.process-trace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 2px 6px;
+  padding: 4px 0 2px 12px;
+  border-left: 2px solid var(--line);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.process-trace-body .thinking-inline {
+  border-left: none;
+  padding-left: 0;
+}
+
+.process-trace-body .thinking-inline.is-compact {
+  padding-left: 0;
+}
+
 /* Collapsible Activity Group (Antigravity quiet borderless "工作了 X 分 Y 秒 ›" style) */
 .activity-group {
   border: none;
