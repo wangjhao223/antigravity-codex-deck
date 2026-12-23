@@ -1494,6 +1494,8 @@ details[open] > summary .ui-icon-chevron {
   padding: 0 14px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+  position: relative;
+  z-index: 30;
 }
 
 .topbar-left {
@@ -1551,13 +1553,15 @@ details[open] > summary .ui-icon-chevron {
   align-items: center;
 }
 
-.topbar-more-menu {
+.popover-menu.topbar-more-menu {
   top: calc(100% + 6px);
   bottom: auto;
   right: 0;
   left: auto;
   min-width: 248px;
   max-width: 320px;
+  max-height: 360px;
+  z-index: 90;
 }
 
 .topbar-more-menu .popover-item {
