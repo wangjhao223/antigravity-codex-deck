@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -541,6 +541,130 @@ export function saveUploadedFile({ dataDir, name = 'attachment', base64 = '', mi
     size: buf.length,
     mimeType: String(mimeType || ''),
   };
+}
+
+/**
+ * Strictly validate an external HTTP/HTTPS URL and return its canonical href.
+ * Rejects non-http(s) schemes (javascript:, file:, data:, etc.) and control characters.
+ * @param {string} rawUrl
+ * @returns {string | null}
+ */
+export function validateExternalHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (/[\u0000-\u001f\u007f]/.test(parsed.href)) return null;
+  return parsed.href;
+}
+
+function encodePowerShellOpenUrlCommand(safeUrl) {
+  const escaped = String(safeUrl).replace(/'/g, "''");
+  const script = `Start-Process -FilePath '${escaped}'`;
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+/**
+ * Open a validated http:// or https:// URL in the user's OS browser without shell interpolation.
+ * Uses UTF-16LE base64 -EncodedCommand on WSL2/Windows so query chars (&, $, ;, %, ') stay literal.
+ * @param {string} rawUrl
+ * @param {{ spawnImpl?: typeof spawn, platform?: string, isWsl?: boolean, findExecutableImpl?: typeof findExecutableOnPath }} [options]
+ */
+export async function openExternalUrl(
+  rawUrl,
+  {
+    spawnImpl = spawn,
+    platform = process.platform,
+    isWsl,
+    findExecutableImpl = findExecutableOnPath,
+  } = {}
+) {
+  const safeUrl = validateExternalHttpUrl(rawUrl);
+  if (!safeUrl) {
+    throw createFsError(400, '仅支持打开 http:// 或 https:// 链接', 'INVALID_URL');
+  }
+
+  const useWsl = typeof isWsl === 'boolean' ? isWsl : (platform === 'linux' && isWslLinux());
+  let command;
+  let args;
+  let spawnOpts = { detached: true, stdio: 'ignore' };
+
+  if (useWsl) {
+    command = findExecutableImpl(
+      ['powershell.exe'],
+      ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0']
+    ) || 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellOpenUrlCommand(safeUrl)];
+    spawnOpts = { detached: true, stdio: 'ignore', windowsHide: true };
+  } else if (platform === 'win32') {
+    command = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellOpenUrlCommand(safeUrl)];
+    spawnOpts = { detached: true, stdio: 'ignore', windowsHide: true };
+  } else if (platform === 'darwin') {
+    command = 'open';
+    args = [safeUrl];
+  } else {
+    command = 'xdg-open';
+    args = [safeUrl];
+  }
+
+  await new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let timer = null;
+    let child = null;
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      child?.removeListener?.('spawn', onSpawn);
+      if (err) {
+        rejectPromise(err);
+      } else {
+        resolvePromise();
+      }
+    };
+
+    const onError = (err) => {
+      if (settled) return;
+      finish(createFsError(500, `无法唤起系统浏览器 (${command}): ${err?.message || err}`, 'OPEN_URL_FAILED'));
+    };
+
+    const onSpawn = () => {
+      finish(null);
+    };
+
+    try {
+      child = spawnImpl(command, args, spawnOpts);
+    } catch (err) {
+      onError(err);
+      return;
+    }
+
+    if (!child) {
+      finish(createFsError(500, `无法唤起系统浏览器 (${command})`, 'OPEN_URL_FAILED'));
+      return;
+    }
+
+    // Keep persistent error listener so late async errors can never crash the sidecar.
+    child.on?.('error', onError);
+    child.once?.('spawn', onSpawn);
+    timer = setTimeout(() => finish(null), 150);
+    timer.unref?.();
+    child.unref?.();
+  });
+
+  return { ok: true, url: safeUrl };
 }
 
 /**

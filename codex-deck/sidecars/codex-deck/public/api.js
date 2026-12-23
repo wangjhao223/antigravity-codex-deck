@@ -120,6 +120,13 @@
       });
     },
 
+    openExternalUrl(url) {
+      return request('/api/system/open-url', {
+        method: 'POST',
+        body: { url },
+      });
+    },
+
     getMcpUiBundle() {
       return request('/api/mcp-ui/bundle');
     },

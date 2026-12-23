@@ -758,4 +758,55 @@ describe('HTTP + SSE sidecar server', () => {
       await hookServer.close();
     }
   });
+
+  it('serves authenticated POST /api/system/open-url and rejects non-http(s) URLs', async () => {
+    const opened = [];
+    const openerServer = await startHttpServer({
+      orchestrator,
+      bus,
+      publicDir,
+      port: 0,
+      token: TOKEN,
+      openExternalUrlImpl: async (url) => {
+        opened.push(url);
+        return { ok: true, url };
+      },
+    });
+    const authHeaders = {
+      'x-sidecar-token': TOKEN,
+      'Content-Type': 'application/json',
+    };
+    try {
+      const unauth = await fetch(`${openerServer.origin}/api/system/open-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://example.com' }),
+      });
+      assert.equal(unauth.status, 401);
+
+      for (const badUrl of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', '']) {
+        const res = await fetch(`${openerServer.origin}/api/system/open-url`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ url: badUrl }),
+        });
+        assert.equal(res.status, 400, `expected 400 for ${badUrl}`);
+      }
+      assert.equal(opened.length, 0);
+
+      const okRes = await fetch(`${openerServer.origin}/api/system/open-url`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ url: 'https://example.com/docs?a=1&b=2#top' }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.deepEqual(await okRes.json(), {
+        ok: true,
+        url: 'https://example.com/docs?a=1&b=2#top',
+      });
+      assert.deepEqual(opened, ['https://example.com/docs?a=1&b=2#top']);
+    } finally {
+      await openerServer.close();
+    }
+  });
 });

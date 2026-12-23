@@ -6,6 +6,7 @@
     ApiError,
     connectEventStream,
     escapeHtml,
+    sanitizeHttpUrl,
     renderMarkdown,
     renderDiffDrawerHtml,
     renderUnifiedDiffHtml,
@@ -1698,6 +1699,40 @@ async function copyText(text, successMsg = '已复制到剪贴板') {
       showToast('复制失败，请手动复制', 'error');
     }
   }
+}
+
+async function handleOpenExternalLink(rawHref) {
+  const safeHref = sanitizeHttpUrl(rawHref);
+  if (!safeHref) return;
+
+  if (typeof global.sidecar?.openLink === 'function') {
+    try {
+      const res = await global.sidecar.openLink(safeHref);
+      if (!res?.isError) return;
+    } catch {
+      // Host may not advertise openLinks (-32601) or may reject; fall back to sidecar OS opener.
+    }
+  }
+
+  if (typeof api?.openExternalUrl === 'function') {
+    try {
+      const res = await api.openExternalUrl(safeHref);
+      if (res?.ok !== false) return;
+    } catch {
+      // Fall back to window.open / clipboard.
+    }
+  }
+
+  if (!global.sidecar?.isMcpApp && typeof global.open === 'function') {
+    try {
+      const w = global.open(safeHref, '_blank', 'noopener,noreferrer');
+      if (w) return;
+    } catch {
+      // Fall back to clipboard.
+    }
+  }
+
+  await copyText(safeHref, '无法直接唤起浏览器，已复制链接');
 }
 
 function autoResizeTextarea() {
@@ -6480,6 +6515,15 @@ function bindGlobalEvents() {
     }
     if (mentionMenu.open && !target.closest('#mention-menu') && target !== els.composerInput) {
       closeMentionMenu();
+    }
+
+    // External http(s) markdown / authorization links (sandboxed MCP App iframe & Sidecar webview)
+    const linkEl = target.closest('a.md-link[href]');
+    if (linkEl && ev.button === 0) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void handleOpenExternalLink(linkEl.getAttribute('href') || '');
+      return;
     }
 
     const actionEl = target.closest('[data-action]');

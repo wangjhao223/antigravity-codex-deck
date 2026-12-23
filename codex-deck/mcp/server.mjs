@@ -79,6 +79,7 @@ function buildMcpAppBridgeScript() {
   var PROTOCOL_VERSION = '2026-01-26';
   var nextRpcId = 1;
   var pending = new Map();
+  var hostCapabilities = null;
 
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== 'object') return;
@@ -163,7 +164,9 @@ function buildMcpAppBridgeScript() {
       var entry = pending.get(msg.id);
       pending.delete(msg.id);
       if (msg.error) {
-        entry.reject(new Error(msg.error.message || 'MCP host RPC error'));
+        var rpcErr = new Error(msg.error.message || 'MCP host RPC error');
+        if (msg.error.code !== undefined) rpcErr.code = msg.error.code;
+        entry.reject(rpcErr);
       } else {
         entry.resolve(msg.result);
       }
@@ -205,6 +208,9 @@ function buildMcpAppBridgeScript() {
     appCapabilities: {},
     protocolVersion: PROTOCOL_VERSION,
   }, 15000).then(function (initRes) {
+    if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {
+      hostCapabilities = initRes.hostCapabilities;
+    }
     if (initRes && initRes.hostContext) {
       applyHostContext(initRes.hostContext);
     }
@@ -267,6 +273,11 @@ function buildMcpAppBridgeScript() {
   window.sidecar = {
     isMcpApp: true,
     fetch: mcpBridgeFetch,
+    openLink: async function (url) {
+      await bridgeReady;
+      return sendRpc('ui/open-link', { url: String(url || '') }, 10000);
+    },
+    getHostCapabilities: function () { return hostCapabilities; },
     getWorkspaceUris: async function () { return []; },
     onWorkspaceChange: function () { return function () {}; },
   };

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { openExternalUrl, validateExternalHttpUrl } from './fs-picker.mjs';
 
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -234,6 +235,20 @@ const API_ROUTES = [
       }
       await orchestrator.restartProvider?.();
       return { ok: true, mode: 'provider-restart', pid };
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/system\/open-url$/,
+    status: 200,
+    handler: async ({ req, openExternalUrlImpl }) => {
+      const body = await readJsonBody(req);
+      const safeUrl = validateExternalHttpUrl(body?.url);
+      if (!safeUrl) {
+        throw createHttpError(400, 'Invalid URL: only http:// and https:// are allowed', 'INVALID_URL');
+      }
+      await openExternalUrlImpl(safeUrl);
+      return { ok: true, url: safeUrl };
     },
   },
   {
@@ -653,6 +668,7 @@ export function createHttpServer({
   token = '',
   env = process.env,
   onRestart,
+  openExternalUrlImpl = openExternalUrl,
   startedAt = Date.now(),
 } = {}) {
   const expectedToken = typeof token === 'string' ? token : '';
@@ -712,6 +728,7 @@ export function createHttpServer({
           orchestrator,
           bus,
           onRestart,
+          openExternalUrlImpl,
           startedAt,
         });
         if (matchedRoute.sse) {
@@ -766,6 +783,7 @@ export async function startHttpServer({
   token,
   env = process.env,
   onRestart,
+  openExternalUrlImpl = openExternalUrl,
 } = {}) {
   const resolvedPort = port ?? Number(env.ANTIGRAVITY_SIDECAR_WEB_PORT || env.CODEX_DECK_PORT || 0);
   if (!Number.isInteger(resolvedPort) || resolvedPort < 0 || resolvedPort > 65535) {
@@ -784,6 +802,7 @@ export async function startHttpServer({
     token: resolvedToken,
     env,
     onRestart,
+    openExternalUrlImpl,
     startedAt,
   });
 

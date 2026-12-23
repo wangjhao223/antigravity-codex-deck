@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APP_MIME_TYPE, APP_RESOURCE_URI, createMcpAppHandler } from '../mcp/server.mjs';
+import { APP_MIME_TYPE, APP_RESOURCE_URI, buildSelfContainedAppHtml, createMcpAppHandler } from '../mcp/server.mjs';
 import { createEventBus } from '../sidecars/codex-deck/server/sse.mjs';
 import { startHttpServer } from '../sidecars/codex-deck/server/http.mjs';
 
@@ -34,7 +34,11 @@ test('MCP App server advertises global left-sidebar entrypoint, app-only visibil
   const html = resRead.contents[0].text;
   assert.equal(resRead.contents[0].mimeType, APP_MIME_TYPE);
   assert.ok(html.includes('ui/initialize'));
+  assert.ok(html.includes('ui/open-link'), 'MCP App bridge must support ui/open-link');
+  assert.ok(html.includes('openLink:'), 'window.sidecar must expose openLink');
   assert.ok(html.includes('codex_deck_api'));
+  assert.ok(buildSelfContainedAppHtml().includes('ui/open-link'));
+  assert.ok(buildSelfContainedAppHtml().includes('openLink:'));
   assert.ok(html.includes('<style id="cd-app-style">'), 'app stylesheet must have id="cd-app-style" for hot-reload');
   assert.ok(html.includes("['--editor-font-family', '--font-mono']"), 'must map host --font-mono to --editor-font-family');
   assert.ok(html.includes('cd-host-fonts'), 'must inject host @font-face CSS from hostContext.styles.css.fonts');
