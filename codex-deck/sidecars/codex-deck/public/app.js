@@ -2706,20 +2706,22 @@ async function refreshThreadDiff(threadId = store.getState().activeThreadId, { s
   }
 }
 
-async function handleSendComposer() {
+async function handleSendComposer(options = {}) {
   const state = store.getState();
-  const prompt = els.composerInput.value.trim();
-  const attachments = [...(state.composerAttachments || [])];
-  if (!prompt && attachments.length === 0) return;
+  const hasOverride = typeof options?.overridePrompt === 'string';
+  const fromQuickReply = Boolean(options?.fromQuickReply);
+  const prompt = hasOverride ? options.overridePrompt.trim() : els.composerInput.value.trim();
+  const attachments = hasOverride ? [] : [...(state.composerAttachments || [])];
+  if (!prompt && attachments.length === 0) return false;
 
-  if (prompt.startsWith('/') && attachments.length === 0) {
+  if (!hasOverride && prompt.startsWith('/') && attachments.length === 0) {
     const handled = await tryExecuteSlashCommand(prompt);
-    if (handled) return;
+    if (handled) return true;
   }
 
   if (!state.codex?.available || state.codex?.needsLogin) {
     showToast('Codex CLI 尚未就绪，请先检查顶部诊断信息', 'error');
-    return;
+    return false;
   }
 
   const activeThread = getActiveThread(state);
@@ -2751,62 +2753,76 @@ async function handleSendComposer() {
     } else {
       answersPayload.answer = [prompt];
     }
-    els.composerInput.value = '';
-    autoResizeTextarea();
+    if (!hasOverride) {
+      els.composerInput.value = '';
+      autoResizeTextarea();
+    }
     const ok = await handleApprovalDecision(pendingQuestion.approvalId, 'allow', { answers: answersPayload });
-    if (!ok) {
+    if (!ok && !hasOverride) {
       els.composerInput.value = prompt;
       autoResizeTextarea();
     }
-    return;
+    return Boolean(ok);
   }
 
   // Active running thread => Steer
   if (activeThread && (activeThread.status === 'running' || activeThread.status === 'waiting_approval')) {
     if (!state.codex?.supportsSteer) {
       showToast('当前兼容模式不支持运行中纠偏', 'error');
-      return;
+      return false;
     }
     try {
-      els.composerInput.value = '';
-      autoResizeTextarea();
+      if (!hasOverride) {
+        els.composerInput.value = '';
+        autoResizeTextarea();
+      }
       await api.steerTurn(activeThread.id, prompt);
-      showToast('已发送纠偏指令', 'success');
+      showToast(fromQuickReply ? '已发送快捷回复' : '已发送纠偏指令', 'success');
+      return true;
     } catch (err) {
-      els.composerInput.value = prompt;
-      autoResizeTextarea();
-      showToast(err?.message || '纠偏发送失败', 'error');
+      if (!hasOverride) {
+        els.composerInput.value = prompt;
+        autoResizeTextarea();
+      }
+      showToast(err?.message || (fromQuickReply ? '快捷回复发送失败' : '纠偏发送失败'), 'error');
+      return false;
     }
-    return;
   }
 
   // Existing idle/error thread => New turn
   if (activeThread) {
     try {
-      els.composerInput.value = '';
-      state.composerAttachments = [];
-      renderComposerAttachments(state);
-      autoResizeTextarea();
+      if (!hasOverride) {
+        els.composerInput.value = '';
+        state.composerAttachments = [];
+        renderComposerAttachments(state);
+        autoResizeTextarea();
+      }
       autoScrollEnabled = true;
       const turnOpts = {};
       if (activeThread.serviceTier) turnOpts.serviceTier = activeThread.serviceTier;
       if (activeThread.approvalsReviewer) turnOpts.approvalsReviewer = activeThread.approvalsReviewer;
       const res = await api.startTurn(activeThread.id, prompt, [], serializeAttachmentsForApi(attachments), turnOpts);
-      revokeAllAttachmentPreviews(attachments);
+      if (!hasOverride) {
+        revokeAllAttachmentPreviews(attachments);
+      }
       if (res?.turn) {
         store.upsertTurn(activeThread.id, res.turn);
       }
       activeThread.status = 'running';
       store.notify(true);
       scrollToBottom(true);
+      return true;
     } catch (err) {
-      els.composerInput.value = prompt;
-      state.composerAttachments = attachments;
-      renderComposerAttachments(state);
-      autoResizeTextarea();
+      if (!hasOverride) {
+        els.composerInput.value = prompt;
+        state.composerAttachments = attachments;
+        renderComposerAttachments(state);
+        autoResizeTextarea();
+      }
       showToast(err?.message || '发送失败', 'error');
+      return false;
     }
-    return;
   }
 
   // Draft mode => Auto-create thread on active project and start turn
@@ -2814,7 +2830,7 @@ async function handleSendComposer() {
   if (!activeProject) {
     openAddProjectModal();
     showToast('请先添加本地项目目录', 'error');
-    return;
+    return false;
   }
 
   const worktreeEligible = canUseWorktree(activeProject).allowed;
@@ -2831,13 +2847,17 @@ async function handleSendComposer() {
   };
 
   try {
-    els.composerInput.value = '';
-    state.composerAttachments = [];
-    renderComposerAttachments(state);
-    autoResizeTextarea();
+    if (!hasOverride) {
+      els.composerInput.value = '';
+      state.composerAttachments = [];
+      renderComposerAttachments(state);
+      autoResizeTextarea();
+    }
     autoScrollEnabled = true;
     const res = await api.createThread(payload);
-    revokeAllAttachmentPreviews(attachments);
+    if (!hasOverride) {
+      revokeAllAttachmentPreviews(attachments);
+    }
     if (res?.thread) {
       store.upsertThread(res.thread);
       state.activeThreadId = res.thread.id;
@@ -2845,12 +2865,16 @@ async function handleSendComposer() {
       store.notify(true);
       scrollToBottom(true);
     }
+    return true;
   } catch (err) {
-    els.composerInput.value = prompt;
-    state.composerAttachments = attachments;
-    renderComposerAttachments(state);
-    autoResizeTextarea();
+    if (!hasOverride) {
+      els.composerInput.value = prompt;
+      state.composerAttachments = attachments;
+      renderComposerAttachments(state);
+      autoResizeTextarea();
+    }
     showToast(err?.message || '创建对话失败', 'error');
+    return false;
   }
 }
 
@@ -4093,7 +4117,8 @@ function renderChatStream(state) {
     const lastEventLen = eventCount > 0 ? String(turn.events[eventCount - 1]?.text ?? turn.events[eventCount - 1]?.chunk ?? '').length : 0;
     const prevTurn = turnIndex > 0 ? turns[turnIndex - 1] : null;
     const prevUsageSig = turn.usage?.isCumulative ? JSON.stringify(prevTurn?.usage || null) : '';
-    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${prevUsageSig}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${turnIndex}`;
+    const codexReplySig = `${state.codex?.available ? 1 : 0}:${state.codex?.needsLogin ? 1 : 0}:${state.codex?.supportsSteer ? 1 : 0}`;
+    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${prevUsageSig}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${codexReplySig}|${turnIndex}`;
 
     let turnNode = turnsStream.querySelector(`[data-turn-id="${CSS.escape(turn.id)}"]`);
     if (turnNode && renderedTurnsMeta.get(turn.id) === turnSig) {
@@ -4537,6 +4562,15 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false,
 
   const planHtml = renderPlanProgressHtml(plan, turn.id, isTurnActive, state);
   const totalActivityGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
+  const codexReady = Boolean(state.codex?.available && !state.codex?.needsLogin);
+  const hasPendingQuestion = activeApprovals.some(
+    (a) => (a.turnId === turn.id || !a.turnId) && (a.kind === 'user_input' || a.kind === 'elicitation')
+  );
+  const canReplyQuickQuestion = codexReady && (
+    (!isTurnActive && !threadBusy)
+    || hasPendingQuestion
+    || Boolean(state.codex?.supportsSteer)
+  );
   const blocksHtml = renderTurnBlocksWithProcessTraces(displayBlocks, (block) => {
     if (block.kind === 'text') {
       return `<div class="event-markdown">${renderMarkdown(block.text)}</div>`;
@@ -4558,7 +4592,11 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false,
       });
     }
     if (block.kind === 'agent_questions') {
-      return renderAgentQuestionsHtml(block.questions, isTurnActive);
+      return renderAgentQuestionsHtml(block.questions, {
+        canReply: canReplyQuickQuestion,
+        isTurnActive,
+        codexReady,
+      });
     }
     if (block.kind === 'activity_group') {
       return renderActivityGroupHtml(block, state, turn, totalActivityGroups);
@@ -4570,9 +4608,6 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false,
     state,
   });
 
-  const hasPendingQuestion = activeApprovals.some(
-    (a) => (a.turnId === turn.id || !a.turnId) && (a.kind === 'user_input' || a.kind === 'elicitation')
-  );
   const statusTextMap = {
     running: 'Codex 正在执行...',
     waiting_approval: hasPendingQuestion ? '等待你回答模型提问...' : '等待用户审批...',
@@ -4711,9 +4746,22 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false,
   `;
 }
 
-function renderAgentQuestionsHtml(questions, isTurnActive) {
+function renderAgentQuestionsHtml(questions, options = {}) {
   if (!Array.isArray(questions) || questions.length === 0) return '';
-  const disabledAttr = isTurnActive ? ' disabled' : '';
+  const optsObj = typeof options === 'boolean'
+    ? { canReply: !options, isTurnActive: options, codexReady: true }
+    : (options || {});
+  const canReply = optsObj.canReply !== false;
+  const isTurnActive = Boolean(optsObj.isTurnActive);
+  const codexReady = optsObj.codexReady !== false;
+  const disabledAttr = canReply ? '' : ' disabled';
+  const chipTitle = !codexReady
+    ? 'Codex CLI 尚未就绪'
+    : !canReply
+      ? '当前模式不支持运行中快捷回复，请等待执行完成'
+      : isTurnActive
+        ? '点击立即向当前任务发送该回复'
+        : '点击发送该回复';
   return `
     <div class="agent-questions-card">
       <div class="agent-questions-title">快捷回复</div>
@@ -4730,6 +4778,7 @@ function renderAgentQuestionsHtml(questions, isTurnActive) {
                       class="chip-btn"
                       data-action="answer-quick-question"
                       data-answer="${escapeHtml(opt)}"
+                      title="${escapeHtml(chipTitle)}"
                       ${disabledAttr}
                     >${escapeHtml(opt)}</button>
                   `).join('')}
@@ -8002,11 +8051,24 @@ function bindGlobalEvents() {
         handleApprovalDecision(actionEl.getAttribute('data-approval-id'), 'deny');
         break;
       case 'answer-quick-question': {
+        if (actionEl.disabled) break;
         const ans = actionEl.getAttribute('data-answer') || '';
         if (!ans) break;
-        els.composerInput.value = ans;
-        autoResizeTextarea();
-        handleSendComposer();
+        const row = actionEl.closest('.agent-question-chips');
+        const siblings = row ? Array.from(row.querySelectorAll('button.chip-btn')) : [actionEl];
+        siblings.forEach((btn) => {
+          btn.classList.remove('is-selected');
+          btn.disabled = true;
+        });
+        actionEl.classList.add('is-selected');
+        handleSendComposer({ overridePrompt: ans, fromQuickReply: true }).then((ok) => {
+          siblings.forEach((btn) => {
+            btn.disabled = false;
+          });
+          if (!ok) {
+            actionEl.classList.remove('is-selected');
+          }
+        });
         break;
       }
       case 'quick-fill-onboard': {

@@ -4654,6 +4654,13 @@ body.vscode-light .md-link {
   gap: 6px;
 }
 
+.agent-question-chips .chip-btn.is-selected {
+  border-color: var(--pri);
+  background: color-mix(in srgb, var(--pri) 14%, var(--bg));
+  color: var(--pri);
+  font-weight: 500;
+}
+
 .assistant-turn-footer {
   display: flex;
   align-items: center;
