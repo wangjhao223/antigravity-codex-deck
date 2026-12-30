@@ -2157,12 +2157,14 @@ details[open] > summary .ui-icon-chevron {
 
 .chat-stage.is-empty-stage .chat-body-wrap {
   flex: 0 0 auto;
+  width: 100%;
   margin-top: auto;
 }
 
 .chat-stage.is-empty-stage .chat-scroll {
   overflow: visible;
-  flex: 0 0 auto;
+  flex: 1 1 100%;
+  width: 100%;
   padding-bottom: 8px;
 }
 
@@ -2172,6 +2174,7 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .chat-stage.is-empty-stage .composer-panel {
+  width: 100%;
   margin-bottom: auto;
   padding-top: 0;
 }
@@ -2439,6 +2442,10 @@ details[open] > summary .ui-icon-chevron {
 }
 
 /* Lightweight Borderless Draft Hero */
+.draft-hero .prompt-chips {
+  justify-content: center;
+}
+
 .draft-hero {
   margin: clamp(44px, 14vh, 132px) auto 24px;
   max-width: 560px;
