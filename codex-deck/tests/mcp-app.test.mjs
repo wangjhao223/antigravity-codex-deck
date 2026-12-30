@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -51,6 +52,77 @@ test('MCP App server advertises global left-sidebar entrypoint, app-only visibil
   assert.ok(html.includes('cd-host-fonts'), 'must inject host @font-face CSS from hostContext.styles.css.fonts');
   assert.ok(!/<script[^>]+src=/i.test(html), 'MCP App HTML must be self-contained with no external script src');
   assert.ok(!/<link[^>]+href=/i.test(html), 'MCP App HTML must be self-contained with no external stylesheet href');
+
+  // Guard: EVERY inline <script> inside the MCP App HTML must parse cleanly (prevents template-literal escape bugs)
+  const inlineScripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(inlineScripts.length >= UI_SCRIPT_FILES.length + 2, 'must include boot, bridge, and all UI module scripts');
+  for (let i = 0; i < inlineScripts.length; i += 1) {
+    assert.doesNotThrow(
+      () => new Function(inlineScripts[i][1]),
+      `inline script #${i} in buildSelfContainedAppHtml() must be valid JavaScript`,
+    );
+  }
+
+  // Guard: execute the MCP bridge script in a sandboxed VM and verify window.sidecar + openFile URI handling
+  const bridgeScript = inlineScripts.find((m) => m[1].includes('window.sidecar ='))?.[1];
+  assert.ok(bridgeScript, 'must find MCP bridge script attaching window.sidecar');
+  const sentMessages = [];
+  const listeners = new Map();
+  const mockWin = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    parent: {
+      postMessage(msg) {
+        sentMessages.push(msg);
+        if (msg && msg.id !== undefined && msg.method === 'ui/initialize') {
+          queueMicrotask(() => {
+            for (const fn of listeners.get('message') || []) {
+              fn({ data: { jsonrpc: '2.0', id: msg.id, result: { hostCapabilities: { openLinks: {} }, hostContext: {} } } });
+            }
+          });
+        } else if (msg && msg.id !== undefined && msg.method === 'com.google.antigravity/toggle-aux-pane') {
+          queueMicrotask(() => {
+            for (const fn of listeners.get('message') || []) {
+              fn({ data: { jsonrpc: '2.0', id: msg.id, result: {} } });
+            }
+          });
+        }
+      },
+    },
+  };
+  const mockDoc = {
+    documentElement: { style: { setProperty() {} }, dataset: {} },
+    head: { appendChild() {} },
+    getElementById() { return null; },
+    createElement() { return { id: '', textContent: '' }; },
+  };
+  const ctx = vm.createContext({
+    window: mockWin,
+    document: mockDoc,
+    setTimeout,
+    clearTimeout,
+    Map,
+    Promise,
+    Error,
+    Object,
+    Array,
+    String,
+    JSON,
+    encodeURI,
+  });
+  vm.runInContext(bridgeScript, ctx);
+  assert.equal(mockWin.sidecar?.isMcpApp, true);
+  assert.equal(typeof mockWin.sidecar?.fetch, 'function');
+  assert.equal(typeof mockWin.sidecar?.openLink, 'function');
+  assert.equal(typeof mockWin.sidecar?.openFile, 'function');
+  const winFileRes = await mockWin.sidecar.openFile('C:\\Users\\demo\\a b.js');
+  assert.equal(winFileRes.opened, true);
+  assert.equal(winFileRes.uri, 'file:///C:/Users/demo/a%20b.js');
+  const posixFileRes = await mockWin.sidecar.openFile('/home/wjh/app.js');
+  assert.equal(posixFileRes.opened, true);
+  assert.equal(posixFileRes.uri, 'file:///home/wjh/app.js');
 });
 
 test('MCP App codex_deck_api proxies authenticated REST and event poll calls via runtime.json and blocks non-/api paths', async () => {

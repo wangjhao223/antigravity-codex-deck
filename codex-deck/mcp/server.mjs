@@ -235,7 +235,7 @@ function buildMcpAppBridgeScript() {
   }
 
   var bridgeReady = sendRpc('ui/initialize', {
-    appInfo: { name: 'Codex Deck', version: '0.1.0' },
+    appInfo: { name: 'Codex Deck', version: '0.2.0' },
     appCapabilities: {},
     protocolVersion: PROTOCOL_VERSION,
   }, 15000).then(function (initRes) {
@@ -312,9 +312,12 @@ function buildMcpAppBridgeScript() {
       await bridgeReady;
       var raw = String(filePath || '').trim();
       if (!raw) return { opened: false, reason: 'empty' };
-      var uri = /^file:\/\//i.test(raw)
-        ? raw
-        : 'file://' + encodeURI(raw.replace(/\\/g, '/').replace(/^([A-Za-z]:)/, '/$1'));
+      var isFileUri = raw.slice(0, 7).toLowerCase() === 'file://';
+      var normalized = raw.split(String.fromCharCode(92)).join('/');
+      if (/^[A-Za-z]:/.test(normalized)) {
+        normalized = '/' + normalized;
+      }
+      var uri = isFileUri ? raw : ('file://' + encodeURI(normalized));
       try {
         var res = await sendRpc('com.google.antigravity/toggle-aux-pane', {
           tabType: 'fileView',
