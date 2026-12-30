@@ -474,6 +474,100 @@
    * }} params
    * @returns {string}
    */
+  function buildDiffFileTree(files) {
+    const root = { type: 'dir', name: '', path: '', dirs: new Map(), files: [] };
+    for (const file of Array.isArray(files) ? files : []) {
+      const rawPath = String(file?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rawPath) continue;
+      const segments = rawPath.split('/').filter(Boolean);
+      const fileName = segments.pop() || rawPath;
+      let node = root;
+      let curPath = '';
+      for (const seg of segments) {
+        curPath = curPath ? `${curPath}/${seg}` : seg;
+        let next = node.dirs.get(seg);
+        if (!next) {
+          next = { type: 'dir', name: seg, path: curPath, dirs: new Map(), files: [] };
+          node.dirs.set(seg, next);
+        }
+        node = next;
+      }
+      node.files.push({
+        type: 'file',
+        name: fileName,
+        path: file.path,
+        file,
+      });
+    }
+
+    const finalize = (dirNode) => {
+      const dirChildren = [];
+      for (const sub of dirNode.dirs.values()) {
+        let compressed = finalize(sub);
+        while (compressed.type === 'dir' && compressed.children.length === 1 && compressed.children[0].type === 'dir') {
+          const onlyChild = compressed.children[0];
+          compressed = {
+            ...onlyChild,
+            name: `${compressed.name}/${onlyChild.name}`,
+          };
+        }
+        dirChildren.push(compressed);
+      }
+      dirChildren.sort((a, b) => a.name.localeCompare(b.name));
+      const fileChildren = [...dirNode.files].sort((a, b) => a.name.localeCompare(b.name));
+      const children = [...dirChildren, ...fileChildren];
+      const fileCount = children.reduce(
+        (sum, child) => sum + (child.type === 'dir' ? child.fileCount : 1),
+        0,
+      );
+      return {
+        type: 'dir',
+        name: dirNode.name,
+        path: dirNode.path,
+        children,
+        fileCount,
+      };
+    };
+
+    return finalize(root).children;
+  }
+
+  function renderDiffTreeNodesHtml(nodes, { selectedFilePath, collapsedDirs, depth = 0 }) {
+    const out = [];
+    for (const node of nodes) {
+      if (node.type === 'dir') {
+        const isDirCollapsed = Boolean(collapsedDirs[node.path]);
+        out.push(`
+          <li class="diff-tree-dir-node">
+            <button type="button" class="diff-dir-item${isDirCollapsed ? ' is-collapsed' : ''}" data-action="toggle-diff-dir" data-dir-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}" aria-expanded="${isDirCollapsed ? 'false' : 'true'}" style="--depth:${depth}">
+              <span class="diff-chevron" aria-hidden="true"></span>
+              <span class="diff-dir-name">${escapeHtml(node.name)}</span>
+              <span class="diff-dir-count">${node.fileCount}</span>
+            </button>
+            ${isDirCollapsed ? '' : `<ul class="diff-tree-children">${renderDiffTreeNodesHtml(node.children, { selectedFilePath, collapsedDirs, depth: depth + 1 })}</ul>`}
+          </li>
+        `);
+      } else {
+        const file = node.file;
+        const badge = statusBadgeInfo(file.status);
+        const activeCls = selectedFilePath === file.path ? ' is-selected' : '';
+        out.push(`
+          <li class="diff-tree-file-node">
+            <button type="button" class="diff-file-item${activeCls}" data-action="select-diff-file" data-file-path="${escapeHtml(file.path)}" title="${escapeHtml(file.path)}" style="--depth:${depth}">
+              <span class="diff-status-badge ${badge.cls}" title="${badge.title}">${escapeHtml(badge.label)}</span>
+              <span class="diff-file-path">${escapeHtml(node.name)}</span>
+              <span class="diff-file-counts">
+                <span class="diff-count-add">+${Number(file.additions || 0)}</span>
+                <span class="diff-count-del">-${Number(file.deletions || 0)}</span>
+              </span>
+            </button>
+          </li>
+        `);
+      }
+    }
+    return out.join('');
+  }
+
   function renderDiffDrawerHtml({ thread, diffState }) {
     if (!thread) {
       return '<div class="drawer-empty">请先选择一个对话以查看文件改动。</div>';
@@ -485,6 +579,10 @@
     const files = Array.isArray(data?.files) ? data.files : [];
     const viewMode = diffState.viewMode === 'split' ? 'split' : 'unified';
     const wrapLines = Boolean(diffState.wrapLines);
+    const treeOpen = diffState.treeOpen !== false;
+    const collapsedDirs = diffState.collapsedDirs && typeof diffState.collapsedDirs === 'object'
+      ? diffState.collapsedDirs
+      : {};
     const collapsedFiles = diffState.collapsedFiles && typeof diffState.collapsedFiles === 'object'
       ? diffState.collapsedFiles
       : {};
@@ -544,6 +642,9 @@
         }
       }
 
+      const showTree = treeOpen && files.length > 0;
+      const treeNodes = showTree ? buildDiffFileTree(files) : [];
+
       parts.push(`
         <div class="diff-summary-bar">
           <div class="diff-summary-left">
@@ -555,6 +656,9 @@
             </span>
           </div>
           <div class="diff-summary-controls">
+            ${files.length > 0
+              ? `<button type="button" class="diff-tool-btn${treeOpen ? ' is-active' : ''}" data-action="toggle-diff-tree" title="显示或隐藏文件树">文件树</button>`
+              : ''}
             <div class="diff-view-toggle" role="group" aria-label="Diff 视图模式">
               <button type="button" class="diff-mode-btn${viewMode === 'unified' ? ' is-active' : ''}" data-action="set-diff-view-mode" data-mode="unified">单栏</button>
               <button type="button" class="diff-mode-btn${viewMode === 'split' ? ' is-active' : ''}" data-action="set-diff-view-mode" data-mode="split">双栏</button>
@@ -565,36 +669,31 @@
         </div>
       `);
 
-      if (files.length > 0) {
-        parts.push('<ul class="diff-file-list">');
-        for (const file of files) {
-          const badge = statusBadgeInfo(file.status);
-          const activeCls = diffState.selectedFilePath === file.path ? ' is-selected' : '';
-          parts.push(`
-            <li>
-              <button type="button" class="diff-file-item${activeCls}" data-action="select-diff-file" data-file-path="${escapeHtml(file.path)}" title="${escapeHtml(file.path)}">
-                <span class="diff-status-badge ${badge.cls}" title="${badge.title}">${escapeHtml(badge.label)}</span>
-                <span class="diff-file-path">${escapeHtml(file.path)}</span>
-                <span class="diff-file-counts">
-                  <span class="diff-count-add">+${Number(file.additions || 0)}</span>
-                  <span class="diff-count-del">-${Number(file.deletions || 0)}</span>
-                </span>
-              </button>
-            </li>
-          `);
-        }
-        parts.push('</ul>');
-      }
-
       parts.push(`
-        <div class="diff-viewer-wrap">
-          ${renderUnifiedDiffHtml(data.diff || '', {
-            activeFilePath: diffState.selectedFilePath,
-            viewMode,
-            wrapLines,
-            collapsedFiles,
-            fileMetaMap,
-          })}
+        <div class="diff-workbench${showTree ? ' has-tree' : ' is-tree-hidden'}">
+          ${showTree ? `
+            <aside class="diff-tree-pane" aria-label="变更文件树">
+              <div class="diff-tree-header">变更文件 (${files.length})</div>
+              <ul class="diff-file-list diff-tree-list">
+                ${renderDiffTreeNodesHtml(treeNodes, {
+                  selectedFilePath: diffState.selectedFilePath,
+                  collapsedDirs,
+                  depth: 0,
+                })}
+              </ul>
+            </aside>
+          ` : ''}
+          <div class="diff-code-pane">
+            <div class="diff-viewer-wrap">
+              ${renderUnifiedDiffHtml(data.diff || '', {
+                activeFilePath: diffState.selectedFilePath,
+                viewMode,
+                wrapLines,
+                collapsedFiles,
+                fileMetaMap,
+              })}
+            </div>
+          </div>
         </div>
       `);
     }
@@ -613,6 +712,7 @@
   }
 
   global.CodexDeck = Object.assign(global.CodexDeck || {}, {
+    buildDiffFileTree,
     parseUnifiedDiffFiles,
     renderUnifiedDiffHtml,
     renderDiffDrawerHtml,

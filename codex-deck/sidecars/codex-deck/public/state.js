@@ -7,6 +7,7 @@
 const COMPOSER_PREFS_STORAGE_KEY = 'codex_deck_composer_prefs';
 const DIFF_VIEW_MODE_STORAGE_KEY = 'codex_deck_diff_view_mode';
 const DIFF_WRAP_STORAGE_KEY = 'codex_deck_diff_wrap';
+const DIFF_TREE_STORAGE_KEY = 'codex_deck_diff_tree';
 
 function loadDiffViewMode() {
   try {
@@ -21,6 +22,14 @@ function loadDiffWrapLines() {
     return global.localStorage?.getItem(DIFF_WRAP_STORAGE_KEY) === '1';
   } catch {
     return false;
+  }
+}
+
+function loadDiffTreeOpen() {
+  try {
+    return global.localStorage?.getItem(DIFF_TREE_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
   }
 }
 
@@ -688,6 +697,9 @@ function createEmptyDiffState(prefs = null) {
   const wrapLines = typeof prefs?.wrapLines === 'boolean'
     ? prefs.wrapLines
     : loadDiffWrapLines();
+  const treeOpen = typeof prefs?.treeOpen === 'boolean'
+    ? prefs.treeOpen
+    : loadDiffTreeOpen();
   return {
     threadId: null,
     loading: false,
@@ -698,6 +710,8 @@ function createEmptyDiffState(prefs = null) {
     selectedFilePath: '',
     viewMode,
     wrapLines,
+    treeOpen,
+    collapsedDirs: {},
     collapsedFiles: {},
   };
 }

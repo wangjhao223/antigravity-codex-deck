@@ -124,6 +124,64 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
     assert.ok(cleanCss.includes(selector), `missing required CSS selector: ${selector}`);
   }
 
+  // Plan C core layout & synced seam selectors must all be present
+  const requiredPlanCSelectors = [
+    '.app-workspace',
+    '.floating-island',
+    '.sidebar-new-thread-cta',
+    '.sidebar-footer-bar',
+    '.topbar-breadcrumb',
+    '.topbar-seg-group',
+    '.chat-stage.is-empty-stage',
+    '.turn-rail',
+    '.turn-rail-index',
+    '.turn-rail-preview',
+    '.user-msg-card',
+    '.composer-context-strip',
+    '.composer-ctx-chip',
+    '.composer-ctx-track',
+    '.composer-ctx-fill',
+    '.diff-workbench.has-tree',
+    '.diff-tree-children',
+    '.diff-dir-name',
+    '.diff-dir-count',
+    '.global-status-bar',
+    '.gsb-btn',
+    '.gsb-branch',
+    '.gsb-sep',
+    '.popover-menu.gsb-popover',
+    '.gsb-popover-head',
+    '.gsb-token-grid',
+    '.gsb-token-row',
+  ];
+  for (const selector of requiredPlanCSelectors) {
+    assert.ok(cleanCss.includes(selector), `missing Plan C CSS selector: ${selector}`);
+  }
+
+  // Zero hardcoded numeric z-index values (must use var(--z-*) or calc(var(--z-*) ...))
+  const badZIndex = [];
+  const zRegex = /z-index\s*:\s*([^;}\n]+)/gi;
+  while ((match = zRegex.exec(cleanCss)) !== null) {
+    const val = match[1].trim();
+    if (/^-?\d+$/.test(val)) {
+      const line = cleanCss.slice(0, match.index).split('\n').length;
+      badZIndex.push(`L${line}: z-index: ${val}`);
+    }
+  }
+  assert.deepEqual(badZIndex, [], `hardcoded z-index values: ${badZIndex.join(', ')}`);
+
+  // --depth driven indentation must be wired on both directory and file tree items
+  assert.match(
+    cleanCss,
+    /\.diff-dir-item\s*\{[^}]*var\(--depth\b/is,
+    '.diff-dir-item must apply --depth based left padding',
+  );
+  assert.match(
+    cleanCss,
+    /\.diff-file-item\s*\{[^}]*var\(--depth\b/is,
+    '.diff-file-item must apply --depth based left padding',
+  );
+
   // Stacking & failure-state regression guards
   assert.match(
     cleanCss,
@@ -292,47 +350,145 @@ test('diff.js: renderUnifiedDiffHtml supports unified, split pairing, wrapLines,
   assert.doesNotMatch(rawHtml, /<img\s/i);
 });
 
-test('diff.js: renderDiffDrawerHtml renders view mode toggle, wrap toggle, and selected file state', () => {
+test('diff.js: buildDiffFileTree builds multi-level tree, compresses single-child chains, sorts dirs first, and counts files', () => {
+  const { buildDiffFileTree } = loadDiffApi();
+  const tree = buildDiffFileTree([
+    { path: 'README.md', status: 'M', additions: 1, deletions: 0 },
+    { path: 'src/a/b/deep.js', status: 'A', additions: 10, deletions: 0 },
+    { path: 'src/a/b/other.js', status: 'M', additions: 2, deletions: 1 },
+    { path: 'docs/guide.md', status: 'M', additions: 3, deletions: 0 },
+    { path: 'alpha.txt', status: 'D', additions: 0, deletions: 5 },
+    { path: 'dir/<img src=x onerror=1>/file.js', status: 'M', additions: 1, deletions: 1 },
+  ]);
+
+  // Directories sorted before files at root
+  assert.deepEqual(
+    Array.from(tree, (n) => [n.type, n.name, n.type === 'dir' ? n.fileCount : 1]),
+    [
+      ['dir', 'dir/<img src=x onerror=1>', 1],
+      ['dir', 'docs', 1],
+      ['dir', 'src/a/b', 2],
+      ['file', 'alpha.txt', 1],
+      ['file', 'README.md', 1],
+    ],
+  );
+
+  // Compressed single-child directory chain preserves full path & file basenames
+  const srcNode = tree.find((n) => n.name === 'src/a/b');
+  assert.equal(srcNode.path, 'src/a/b');
+  assert.deepEqual(
+    Array.from(srcNode.children, (c) => [c.name, c.path]),
+    [
+      ['deep.js', 'src/a/b/deep.js'],
+      ['other.js', 'src/a/b/other.js'],
+    ],
+  );
+});
+
+test('diff.js: renderDiffDrawerHtml renders IDE split skeleton, view mode toggle, wrap toggle, tree collapse, and XSS escaping', () => {
   const { renderDiffDrawerHtml } = loadDiffApi();
   const thread = { id: 't1', cwd: '/repo', workspaceMode: 'direct' };
-  const diffState = {
-    loading: false,
-    error: null,
-    actionBusy: false,
-    actionResult: null,
-    selectedFilePath: 'src/b.js',
-    viewMode: 'split',
-    wrapLines: true,
-    collapsedFiles: {},
-    data: {
-      isGitRepo: true,
-      branch: 'main',
-      truncated: false,
-      summary: { filesChanged: 2, additions: 3, deletions: 1 },
-      files: [
-        { path: 'src/a.js', status: 'M', additions: 1, deletions: 0 },
-        { path: 'src/b.js', status: 'A', additions: 2, deletions: 1 },
-      ],
-      diff: [
-        'diff --git a/src/a.js b/src/a.js',
-        '@@ -1,1 +1,2 @@',
-        ' a',
-        '+a2',
-        'diff --git a/src/b.js b/src/b.js',
-        '@@ -1,1 +1,2 @@',
-        '-b0',
-        '+b1',
-        '+b2',
-      ].join('\n'),
-    },
+  const xssPath = 'dir/<script>alert(1)</script>/evil.js';
+  const baseData = {
+    isGitRepo: true,
+    branch: 'main',
+    truncated: false,
+    summary: { filesChanged: 3, additions: 4, deletions: 2 },
+    files: [
+      { path: 'src/sub/a.js', status: 'M', additions: 1, deletions: 0 },
+      { path: 'src/sub/b.js', status: 'A', additions: 2, deletions: 1 },
+      { path: xssPath, status: 'M', additions: 1, deletions: 1 },
+    ],
+    diff: [
+      'diff --git a/src/sub/a.js b/src/sub/a.js',
+      '@@ -1,1 +1,2 @@',
+      ' a',
+      '+a2',
+      'diff --git a/src/sub/b.js b/src/sub/b.js',
+      '@@ -1,1 +1,2 @@',
+      '-b0',
+      '+b1',
+      '+b2',
+    ].join('\n'),
   };
 
-  const html = renderDiffDrawerHtml({ thread, diffState });
-  assert.match(html, /data-action="set-diff-view-mode" data-mode="unified">单栏<\/button>/);
-  assert.match(html, /class="diff-mode-btn is-active" data-action="set-diff-view-mode" data-mode="split">双栏<\/button>/);
-  assert.match(html, /class="diff-tool-btn is-active" data-action="toggle-diff-wrap">折行<\/button>/);
-  assert.match(html, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/b\.js"/);
-  assert.doesNotMatch(html, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/a\.js"/);
-  assert.match(html, /diff-file-card is-active-file" data-diff-file="src\/b\.js"/);
-  assert.match(html, /class="diff-patch is-wrap is-split"/);
+  const expandedHtml = renderDiffDrawerHtml({
+    thread,
+    diffState: {
+      loading: false,
+      error: null,
+      actionBusy: false,
+      actionResult: null,
+      selectedFilePath: 'src/sub/b.js',
+      viewMode: 'split',
+      wrapLines: true,
+      treeOpen: true,
+      collapsedDirs: {},
+      collapsedFiles: {},
+      data: baseData,
+    },
+  });
+
+  // IDE split skeleton & toolbar toggles
+  assert.match(expandedHtml, /class="diff-workbench has-tree"/);
+  assert.match(expandedHtml, /class="diff-tree-pane"/);
+  assert.match(expandedHtml, /class="diff-code-pane"/);
+  assert.match(expandedHtml, /data-action="toggle-diff-tree"/);
+  assert.match(expandedHtml, /data-action="toggle-diff-dir" data-dir-path="src\/sub"/);
+  assert.match(expandedHtml, /style="--depth:0"/);
+  assert.match(expandedHtml, /style="--depth:1"/);
+  // Ensure chevron has no duplicate literal triangle glyph
+  assert.doesNotMatch(expandedHtml, /diff-chevron[^>]*>▾</);
+  // Basename displayed inside tree & XSS escaped in paths/titles
+  assert.match(expandedHtml, /class="diff-file-path">b\.js<\/span>/);
+  assert.doesNotMatch(expandedHtml, /<script>/i);
+  assert.match(expandedHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  // Mode/wrap/selection states
+  assert.match(expandedHtml, /data-action="set-diff-view-mode" data-mode="unified">单栏<\/button>/);
+  assert.match(expandedHtml, /class="diff-mode-btn is-active" data-action="set-diff-view-mode" data-mode="split">双栏<\/button>/);
+  assert.match(expandedHtml, /class="diff-tool-btn is-active" data-action="toggle-diff-wrap">折行<\/button>/);
+  assert.match(expandedHtml, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/sub\/b\.js"/);
+  assert.doesNotMatch(expandedHtml, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/sub\/a\.js"/);
+  assert.match(expandedHtml, /diff-file-card is-active-file" data-diff-file="src\/sub\/b\.js"/);
+  assert.match(expandedHtml, /class="diff-patch is-wrap is-split"/);
+
+  // Collapsed directory hides child file nodes
+  const collapsedDirHtml = renderDiffDrawerHtml({
+    thread,
+    diffState: {
+      loading: false,
+      error: null,
+      actionBusy: false,
+      actionResult: null,
+      selectedFilePath: 'src/sub/b.js',
+      viewMode: 'unified',
+      wrapLines: false,
+      treeOpen: true,
+      collapsedDirs: { 'src/sub': true },
+      collapsedFiles: {},
+      data: baseData,
+    },
+  });
+  assert.match(collapsedDirHtml, /class="diff-dir-item is-collapsed" data-action="toggle-diff-dir" data-dir-path="src\/sub"/);
+  assert.doesNotMatch(collapsedDirHtml, /data-action="select-diff-file" data-file-path="src\/sub\/b\.js"/);
+
+  // Tree hidden toggles wrapper class & removes tree pane
+  const treeHiddenHtml = renderDiffDrawerHtml({
+    thread,
+    diffState: {
+      loading: false,
+      error: null,
+      actionBusy: false,
+      actionResult: null,
+      selectedFilePath: '',
+      viewMode: 'unified',
+      wrapLines: false,
+      treeOpen: false,
+      collapsedDirs: {},
+      collapsedFiles: {},
+      data: baseData,
+    },
+  });
+  assert.match(treeHiddenHtml, /class="diff-workbench is-tree-hidden"/);
+  assert.doesNotMatch(treeHiddenHtml, /class="diff-tree-pane"/);
 });
