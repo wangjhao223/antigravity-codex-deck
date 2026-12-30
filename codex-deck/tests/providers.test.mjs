@@ -362,7 +362,15 @@ test('normalizeAppServerNotification maps streaming, fallback, usage, error, and
     },
     ctx,
   );
-  assert.deepEqual(usageRes.usage, { inputTokens: 200, outputTokens: 80, cachedTokens: 50 });
+  assert.deepEqual(usageRes.usage, {
+    inputTokens: 200,
+    outputTokens: 80,
+    cachedTokens: 50,
+    isCumulative: true,
+    lastInputTokens: 100,
+    lastOutputTokens: 40,
+    lastCachedTokens: 25,
+  });
 
   // Retrying vs fatal error
   const retryErr = normalizeAppServerNotification(
@@ -836,7 +844,12 @@ test('CodexAppServerAdapter end-to-end: auth, models, approvals, steer, abort, a
     assert.deepEqual(res1, { status: 'completed' });
     assert.equal(thread.providerThreadId, 'prov_thr_1');
     assert.equal(providerTurnId1, 'prov_turn_1');
-    assert.deepEqual(usage1, { inputTokens: 100, outputTokens: 30, cachedTokens: 20 });
+    assert.deepEqual(usage1, {
+      inputTokens: 100,
+      outputTokens: 30,
+      cachedTokens: 20,
+      isCumulative: true,
+    });
     assert.equal(events1.some((e) => e.type === 'thinking_delta' && e.text === 'Need permission'), true);
     assert.equal(events1.some((e) => e.type === 'text_delta' && e.text === 'Approved:accept'), true);
 

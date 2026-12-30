@@ -25,6 +25,8 @@
     getActiveSideChatGroup,
     getActiveSideChat,
     hasAnyRunningSideChat,
+    computeCacheHitRate,
+    formatCacheHitRate,
     getThreadTelemetry,
     getEffectiveDefaultModelSlug,
     getReasoningEffortOptionsForModel,
@@ -4089,7 +4091,9 @@ function renderChatStream(state) {
     const eventCount = Array.isArray(turn.events) ? turn.events.length : 0;
     const lastEventId = eventCount > 0 ? turn.events[eventCount - 1]?.id : '';
     const lastEventLen = eventCount > 0 ? String(turn.events[eventCount - 1]?.text ?? turn.events[eventCount - 1]?.chunk ?? '').length : 0;
-    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${turnIndex}`;
+    const prevTurn = turnIndex > 0 ? turns[turnIndex - 1] : null;
+    const prevUsageSig = turn.usage?.isCumulative ? JSON.stringify(prevTurn?.usage || null) : '';
+    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${prevUsageSig}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${turnIndex}`;
 
     let turnNode = turnsStream.querySelector(`[data-turn-id="${CSS.escape(turn.id)}"]`);
     if (turnNode && renderedTurnsMeta.get(turn.id) === turnSig) {
@@ -4104,7 +4108,7 @@ function renderChatStream(state) {
     }
 
     renderedTurnsMeta.set(turn.id, turnSig);
-    turnNode.innerHTML = renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy, turnIndex });
+    turnNode.innerHTML = renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy, turnIndex, prevTurn });
   }
 
   if (wasBottom) {
@@ -4337,10 +4341,9 @@ function renderActivityGroupHtml(group, state, turn = null, totalActivityGroups 
 
   return `
     <details class="activity-group ${group.isRunning ? 'is-running' : ''}" data-block-key="${escapeHtml(group.key)}"${isExpanded ? ' open' : ''}>
-      <summary class="activity-group-summary${!group.isRunning && group.hasError ? ' is-failed' : ''}" title="${escapeHtml(tooltip)}">
+      <summary class="activity-group-summary" title="${escapeHtml(tooltip)}">
         ${group.isRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
         <span class="activity-group-title">${escapeHtml(headline)}</span>
-        ${!group.isRunning && group.hasError ? `<span class="activity-error-note">含失败步骤</span>` : ''}
         ${ICONS.chevron}
       </summary>
       <div class="activity-group-body">
@@ -4432,7 +4435,7 @@ function computeProcessTraceStats(items = []) {
 }
 
 function renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix = false } = {}) {
-  const { thinkingCount, activityCount, totalDurationMs, hasRunning, hasError } = computeProcessTraceStats(items);
+  const { thinkingCount, activityCount, totalDurationMs, hasRunning } = computeProcessTraceStats(items);
   let summaryText = '';
   if (thinkingCount >= 2 && activityCount > 0) {
     summaryText = isLivePrefix
@@ -4456,11 +4459,10 @@ function renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix = f
 
   return `
     <details class="process-trace-fold${isLivePrefix ? ' is-live-prefix' : ''}${hasRunning ? ' is-running' : ''}" data-block-key="${escapeHtml(traceKey)}"${isOpen ? ' open' : ''}>
-      <summary class="process-trace-summary${!hasRunning && hasError ? ' is-failed' : ''}" title="${escapeHtml(fullLabel)}">
+      <summary class="process-trace-summary" title="${escapeHtml(fullLabel)}">
         <span class="process-trace-fold-icon" aria-hidden="true">${ICONS.spark}</span>
         ${hasRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
         <span class="process-trace-fold-label">${escapeHtml(fullLabel)}</span>
-        ${!hasRunning && hasError ? '<span class="activity-error-note">含失败步骤</span>' : ''}
         ${ICONS.chevron}
       </summary>
       <div class="process-trace-body">
@@ -4528,7 +4530,7 @@ function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock, { tracePr
   return parts.join('');
 }
 
-function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false } = {}) {
+function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false, prevTurn = null } = {}) {
   const isTurnActive = turn.status === 'running' || turn.status === 'waiting_approval';
   const rawBlocks = groupTurnEvents(turn.events || [], activeApprovals, turn.id, isTurnActive);
   const { plan, displayBlocks } = collapseTurnBlocks(rawBlocks, turn.id, isTurnActive);
@@ -4588,12 +4590,29 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
         : 'badge-neutral';
 
   const usage = turn.usage;
-  const inTok = Number(usage?.inputTokens || 0);
-  const outTok = Number(usage?.outputTokens || 0);
-  const cachedTok = Number(usage?.cachedTokens || 0);
-  const totalTokens = Number(usage?.totalTokens || 0) || (inTok + outTok);
+  let inTok = Number(usage?.inputTokens || 0);
+  let outTok = Number(usage?.outputTokens || 0);
+  let cachedTok = Number(usage?.cachedTokens || 0);
+  const prevUsage = prevTurn?.usage;
+  const isDeltaApplied = Boolean(
+    usage?.isCumulative === true &&
+    prevUsage?.isCumulative === true &&
+    inTok >= Number(prevUsage.inputTokens || 0) &&
+    outTok >= Number(prevUsage.outputTokens || 0) &&
+    cachedTok >= Number(prevUsage.cachedTokens || 0)
+  );
+  if (isDeltaApplied) {
+    inTok -= Number(prevUsage.inputTokens || 0);
+    outTok -= Number(prevUsage.outputTokens || 0);
+    cachedTok -= Number(prevUsage.cachedTokens || 0);
+  }
+  const totalTokens = isDeltaApplied
+    ? (inTok + outTok)
+    : (Number(usage?.totalTokens || 0) || (inTok + outTok));
+  const cacheRate = computeCacheHitRate(inTok, cachedTok);
+  const cacheHitLabel = formatCacheHitRate(inTok, cachedTok);
   const tokenBreakdownTitle = usage
-    ? `输入 ${formatCount(inTok)} / 输出 ${formatCount(outTok)}${cachedTok > 0 ? ` / 缓存 ${formatCount(cachedTok)}` : ''}`
+    ? `输入 ${formatCount(inTok)} / 输出 ${formatCount(outTok)}${cachedTok > 0 ? ` / 缓存 ${formatCount(cachedTok)}` : ''}${cacheHitLabel ? `（缓存命中率 ${cacheHitLabel}）` : ''}`
     : '';
   const usageHtml = usage && turn.status === 'failed'
     ? `<span class="turn-usage-badge" title="${escapeHtml(tokenBreakdownTitle || 'Token 用量')}">in ${formatCount(inTok)} / out ${formatCount(outTok)}${cachedTok ? ` / cached ${formatCount(cachedTok)}` : ''}</span>`
@@ -4615,7 +4634,12 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
   if (turnDurationLabel) {
     assistantFooterMetaParts.push(`<span class="turn-footer-meta-item">${escapeHtml(turnDurationLabel)}</span>`);
   }
-  if (totalTokens > 0) {
+  if (cacheHitLabel) {
+    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item turn-footer-cache${cacheRate >= 70 ? ' is-good' : ''}" title="${escapeHtml(`缓存命中 ${formatCount(cachedTok)} / 总输入 ${formatCount(inTok)}`)}">缓存 ${escapeHtml(cacheHitLabel)}</span>`);
+  }
+  if (inTok > 0 || outTok > 0) {
+    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item" title="${escapeHtml(tokenBreakdownTitle)}">输入 ${formatCompactNumber(inTok)} / 输出 ${formatCompactNumber(outTok)}</span>`);
+  } else if (totalTokens > 0) {
     assistantFooterMetaParts.push(`<span class="turn-footer-meta-item" title="${escapeHtml(tokenBreakdownTitle)}">${formatCompactNumber(totalTokens)} tokens</span>`);
   }
   const turnCompleteLineHtml = turn.status === 'completed' && replyText.length > 0
@@ -4662,17 +4686,14 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
     ${turn.prompt || attachmentsHtml
       ? `<div class="user-msg-group">
           <div class="user-msg-card">
-            <div class="user-msg-head">
-              <span class="user-msg-role">你</span>
-              <div class="user-msg-actions">
-                ${turn.startedAt ? `<span class="user-msg-time" title="${escapeHtml(formatFullDateTime(turn.startedAt))}">${escapeHtml(formatRelativeTime(turn.startedAt))}</span>` : ''}
-                ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="copy-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="复制指令">${ICONS.copy}</button>` : ''}
-                <button type="button" class="user-msg-action-btn" data-action="ask-revert-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(revertTitle)}"${actionDisabled}>${ICONS.unarchive}</button>
-                <button type="button" class="user-msg-action-btn" data-action="fork-from-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(forkTitle)}"${actionDisabled}>${ICONS.branch}</button>
-                ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="edit-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(editTitle)}"${actionDisabled}>${ICONS.edit}</button>` : ''}
-              </div>
-            </div>
             <div class="user-msg-body">${attachmentsHtml}${turn.prompt ? `<p class="user-prompt-text">${escapeHtml(turn.prompt)}</p>` : ''}</div>
+          </div>
+          <div class="user-msg-actions">
+            ${turn.startedAt ? `<span class="user-msg-time" title="${escapeHtml(formatFullDateTime(turn.startedAt))}">${escapeHtml(formatRelativeTime(turn.startedAt))}</span>` : ''}
+            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="copy-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="复制指令">${ICONS.copy}</button>` : ''}
+            <button type="button" class="user-msg-action-btn" data-action="ask-revert-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(revertTitle)}"${actionDisabled}>${ICONS.unarchive}</button>
+            <button type="button" class="user-msg-action-btn" data-action="fork-from-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(forkTitle)}"${actionDisabled}>${ICONS.branch}</button>
+            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="edit-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(editTitle)}"${actionDisabled}>${ICONS.edit}</button>` : ''}
           </div>
         </div>`
       : ''}
@@ -5087,6 +5108,9 @@ function renderComposerContextStrip(state) {
   const cw = telemetry ? telemetry.usage.contextWindow : 0;
   const usedForCw = telemetry ? (telemetry.usage.lastTotalTokens || totalTokens) : 0;
   const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
+  const cacheHitLabel = telemetry && telemetry.usage.cacheHitRate !== null
+    ? `${telemetry.usage.cacheHitRate.toFixed(1)}%`
+    : '';
 
   const sig = JSON.stringify({
     threadId: thread?.id || null,
@@ -5102,6 +5126,7 @@ function renderComposerContextStrip(state) {
     usedForCw,
     cw,
     cwPct,
+    cacheHitLabel,
   });
 
   if (sig === lastSig.composerContext) return;
@@ -5155,9 +5180,10 @@ function renderComposerContextStrip(state) {
     const meterText = cw > 0
       ? `上下文 ${formatCompactNumber(usedForCw)} · ${cwPct}%`
       : `Token ${formatCompactNumber(totalTokens)}`;
-    const meterTip = cw > 0
+    const meterTipBase = cw > 0
       ? `上下文窗口 ${formatCompactNumber(usedForCw)} / ${formatCompactNumber(cw)} (${cwPct}%)`
       : `累计 Token ${totalTokens}`;
+    const meterTip = cacheHitLabel ? `${meterTipBase} · 缓存命中率 ${cacheHitLabel}` : meterTipBase;
     meterHtml = `
       <span class="composer-ctx-meter ${levelCls}" title="${escapeHtml(meterTip)}">
         ${cw > 0 ? `<span class="composer-ctx-track"><span class="composer-ctx-fill ${levelCls}" style="width:${cwPct}%"></span></span>` : ''}
@@ -5598,9 +5624,12 @@ function renderGlobalStatusBar(state) {
   const usedForCw = telemetry.usage.lastTotalTokens || totalTokens;
   const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
   const cwLevelCls = cwPct > 90 ? 'is-danger' : cwPct > 75 ? 'is-high' : '';
-  const tokenBtnText = cw > 0
-    ? `${formatCompactNumber(usedForCw)} · ${cwPct}%`
-    : formatCompactNumber(totalTokens);
+  const cacheHitRate = telemetry.usage.cacheHitRate;
+  const cacheHitLabel = cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : '';
+  const tokenBtnText = [
+    cw > 0 ? `${formatCompactNumber(usedForCw)} · ${cwPct}%` : formatCompactNumber(totalTokens),
+    cacheHitLabel ? `缓存 ${cacheHitLabel}` : '',
+  ].filter(Boolean).join(' · ');
 
   const subagentPopoverHtml = subagentMenuOpen
     ? `
@@ -5658,6 +5687,7 @@ function renderGlobalStatusBar(state) {
           <div class="gsb-token-row"><span>输入</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.inputTokens)}</strong></div>
           <div class="gsb-token-row"><span>输出</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.outputTokens)}</strong></div>
           <div class="gsb-token-row"><span>缓存</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.cachedTokens)}</strong></div>
+          <div class="gsb-token-row"><span>缓存命中率</span><strong class="mono-stat${cacheHitRate !== null && cacheHitRate >= 70 ? ' is-good' : ''}">${cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : '—'}</strong></div>
           <div class="gsb-token-row"><span>上下文上限</span><strong class="mono-stat">${cw > 0 ? formatCompactNumber(cw) : '—'}</strong></div>
         </div>
         ${cw > 0

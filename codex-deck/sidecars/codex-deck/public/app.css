@@ -2600,28 +2600,49 @@ details[open] > summary .ui-icon-chevron {
 }
 
 .user-msg-group {
-  align-self: stretch;
-  width: 100%;
+  align-self: flex-end;
+  align-items: flex-end;
+  width: auto;
+  max-width: min(82%, 680px);
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  max-width: 100%;
-  min-width: 0;
+  gap: 4px;
 }
 
 .user-msg-card {
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
-  background: color-mix(in srgb, var(--pri) var(--cd-user-tint), var(--card-bg));
-  border: 1px solid color-mix(in srgb, var(--pri) var(--cd-user-border-tint), var(--line));
-  border-left: 3px solid var(--pri);
-  border-radius: var(--r-md);
-  padding: 10px 14px;
+  background: color-mix(in srgb, var(--pri) 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--pri) 32%, var(--line));
+  border-radius: 20px;
+  padding: 10px 18px;
+  color: var(--fg);
   display: flex;
   flex-direction: column;
   gap: 4px;
   transition: box-shadow var(--dur-normal) var(--ease-out), border-color var(--dur-normal) var(--ease-out);
+}
+
+@media (prefers-color-scheme: dark) {
+  .user-msg-card,
+  .user-bubble {
+    background: color-mix(in srgb, var(--pri) 20%, var(--card-bg));
+    border-color: color-mix(in srgb, var(--pri) 38%, var(--line));
+  }
+}
+
+:is(.dark, [data-theme="dark"], body.vscode-dark) .user-msg-card,
+:is(.dark, [data-theme="dark"], body.vscode-dark) .user-bubble {
+  background: color-mix(in srgb, var(--pri) 20%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--pri) 38%, var(--line));
+}
+
+:is(.light, [data-theme="light"], body.vscode-light) .user-msg-card,
+:is(.light, [data-theme="light"], body.vscode-light) .user-bubble {
+  background: color-mix(in srgb, var(--pri) 12%, var(--bg));
+  border-color: color-mix(in srgb, var(--pri) 32%, var(--line));
 }
 
 .user-msg-head {
@@ -2671,12 +2692,11 @@ details[open] > summary .ui-icon-chevron {
 .user-bubble {
   max-width: 100%;
   min-width: 0;
-  background: color-mix(in srgb, var(--pri) var(--cd-user-tint), var(--card-bg));
-  border: 1px solid color-mix(in srgb, var(--pri) var(--cd-user-border-tint), var(--line));
-  border-left: 3px solid var(--pri);
+  background: color-mix(in srgb, var(--pri) 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--pri) 32%, var(--line));
   color: var(--fg);
-  border-radius: var(--r-md);
-  padding: 10px 14px;
+  border-radius: 20px;
+  padding: 10px 18px;
 }
 
 .user-prompt-text {
@@ -2694,6 +2714,7 @@ details[open] > summary .ui-icon-chevron {
   align-items: center;
   justify-content: flex-end;
   gap: 3px;
+  padding: 0 4px;
   color: var(--muted);
   font-size: var(--text-2xs);
   user-select: none;
@@ -2702,8 +2723,6 @@ details[open] > summary .ui-icon-chevron {
   transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
-.user-msg-card:hover .user-msg-actions,
-.user-msg-card:focus-within .user-msg-actions,
 .user-msg-group:hover .user-msg-actions,
 .user-msg-group:focus-within .user-msg-actions {
   opacity: 1;
@@ -4696,6 +4715,11 @@ body.vscode-light .md-link {
 .turn-footer-model {
   font-family: var(--cd-font-mono);
   font-size: 12px;
+}
+
+.turn-footer-cache.is-good,
+.gsb-token-row strong.is-good {
+  color: color-mix(in srgb, var(--ok) 88%, var(--fg));
 }
 
 .turn-footer-sep {

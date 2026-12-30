@@ -335,6 +335,15 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
         if (typeof lastTotal === 'number' && lastTotal >= 0) {
           usage.lastTotalTokens = lastTotal;
         }
+        if (params.tokenUsage?.total) {
+          usage.isCumulative = true;
+        }
+        const lastUsage = normalizeTokenUsage(params.tokenUsage?.last);
+        if (lastUsage) {
+          usage.lastInputTokens = lastUsage.inputTokens;
+          usage.lastOutputTokens = lastUsage.outputTokens;
+          usage.lastCachedTokens = lastUsage.cachedTokens;
+        }
       }
       return usage ? { events, usage } : { events };
     }

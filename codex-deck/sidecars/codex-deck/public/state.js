@@ -1401,6 +1401,20 @@ function collapseTurnBlocks(blocks = [], turnId = '', isTurnActive = false) {
   return { plan: latestPlan, displayBlocks };
 }
 
+function computeCacheHitRate(inputTokens, cachedTokens) {
+  const inp = Number(inputTokens);
+  const cached = Number(cachedTokens);
+  if (!Number.isFinite(inp) || !Number.isFinite(cached) || inp <= 0 || cached < 0) {
+    return null;
+  }
+  return Math.min(100, Math.max(0, (cached / inp) * 100));
+}
+
+function formatCacheHitRate(inputTokens, cachedTokens) {
+  const rate = computeCacheHitRate(inputTokens, cachedTokens);
+  return rate === null ? '' : `${rate.toFixed(1)}%`;
+}
+
 function getThreadTelemetry(state) {
   const turns = getActiveTurns(state);
   const subagentMap = new Map();
@@ -1411,14 +1425,36 @@ function getThreadTelemetry(state) {
   let cachedTokens = 0;
   let contextWindow = 0;
   let lastTotalTokens = 0;
+  let prevCum = null;
 
   for (const turn of turns) {
     if (turn.usage) {
-      inputTokens += Number(turn.usage.inputTokens || 0);
-      outputTokens += Number(turn.usage.outputTokens || 0);
-      cachedTokens += Number(turn.usage.cachedTokens || 0);
+      const curIn = Number(turn.usage.inputTokens || 0);
+      const curOut = Number(turn.usage.outputTokens || 0);
+      const curCached = Number(turn.usage.cachedTokens || 0);
+      const isCum = turn.usage.isCumulative === true;
+      if (
+        isCum &&
+        prevCum &&
+        curIn >= prevCum.inputTokens &&
+        curOut >= prevCum.outputTokens &&
+        curCached >= prevCum.cachedTokens
+      ) {
+        inputTokens += curIn - prevCum.inputTokens;
+        outputTokens += curOut - prevCum.outputTokens;
+        cachedTokens += curCached - prevCum.cachedTokens;
+      } else {
+        inputTokens += curIn;
+        outputTokens += curOut;
+        cachedTokens += curCached;
+      }
+      prevCum = isCum
+        ? { inputTokens: curIn, outputTokens: curOut, cachedTokens: curCached }
+        : null;
       if (turn.usage.contextWindow) contextWindow = Number(turn.usage.contextWindow);
       if (turn.usage.lastTotalTokens) lastTotalTokens = Number(turn.usage.lastTotalTokens);
+    } else {
+      prevCum = null;
     }
     for (const ev of turn.events || []) {
       if (!ev) continue;
@@ -1500,6 +1536,7 @@ function getThreadTelemetry(state) {
       outputTokens,
       cachedTokens,
       totalTokens: inputTokens + outputTokens,
+      cacheHitRate: computeCacheHitRate(inputTokens, cachedTokens),
       contextWindow,
       lastTotalTokens,
     },
@@ -1523,6 +1560,8 @@ global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   hasAnyRunningSideChat,
   normalizeSideChatSession,
   normalizeSideChatGroup,
+  computeCacheHitRate,
+  formatCacheHitRate,
   getThreadTelemetry,
   canUseWorktree,
   getModelRecord,

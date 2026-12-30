@@ -11,6 +11,7 @@ const appCss = readFileSync(join(publicDir, 'app.css'), 'utf8');
 const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
 const markdownSrc = readFileSync(join(publicDir, 'markdown.js'), 'utf8');
 const diffSrc = readFileSync(join(publicDir, 'diff.js'), 'utf8');
+const stateSrc = readFileSync(join(publicDir, 'state.js'), 'utf8');
 
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
@@ -21,6 +22,13 @@ function loadDiffApi() {
   sandbox.globalThis = sandbox.window;
   vm.runInNewContext(markdownSrc, sandbox, { filename: 'markdown.js' });
   vm.runInNewContext(diffSrc, sandbox, { filename: 'diff.js' });
+  return sandbox.window.CodexDeck;
+}
+
+function loadStateApi() {
+  const sandbox = { window: {} };
+  sandbox.globalThis = sandbox.window;
+  vm.runInNewContext(stateSrc, sandbox, { filename: 'state.js' });
   return sandbox.window.CodexDeck;
 }
 
@@ -197,6 +205,16 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
     cleanCss,
     /\.event-status-line\.is-failed\b/,
     '.event-status-line.is-failed must be styled for failed status/subagent lines',
+  );
+  assert.match(
+    cleanCss,
+    /\.user-msg-group\s*\{[^}]*align-self\s*:\s*flex-end\b/is,
+    '.user-msg-group must be right-aligned with align-self: flex-end',
+  );
+  assert.match(
+    cleanCss,
+    /\.user-msg-card\s*\{[^}]*border-radius\s*:\s*20px\b/is,
+    '.user-msg-card must use 20px pill border-radius',
   );
 });
 
@@ -491,4 +509,80 @@ test('diff.js: renderDiffDrawerHtml renders IDE split skeleton, view mode toggle
   });
   assert.match(treeHiddenHtml, /class="diff-workbench is-tree-hidden"/);
   assert.doesNotMatch(treeHiddenHtml, /class="diff-tree-pane"/);
+});
+
+test('state.js: computeCacheHitRate and formatCacheHitRate handle edge cases', () => {
+  const { computeCacheHitRate, formatCacheHitRate } = loadStateApi();
+
+  assert.ok(Math.abs(computeCacheHitRate(1000, 954) - 95.4) < 1e-9);
+  assert.equal(formatCacheHitRate(1000, 954), '95.4%');
+  assert.equal(computeCacheHitRate(200, 0), 0);
+  assert.equal(formatCacheHitRate(200, 0), '0.0%');
+  assert.equal(computeCacheHitRate(100, 150), 100);
+  assert.equal(formatCacheHitRate(100, 150), '100.0%');
+  assert.equal(computeCacheHitRate(0, 0), null);
+  assert.equal(formatCacheHitRate(0, 0), '');
+  assert.equal(computeCacheHitRate(-10, 5), null);
+  assert.equal(computeCacheHitRate(100, -5), null);
+  assert.equal(computeCacheHitRate(100, undefined), null);
+  assert.equal(formatCacheHitRate(100, undefined), '');
+});
+
+test('state.js: getThreadTelemetry deduplicates cumulative usage and sums per-turn usage', () => {
+  const { getThreadTelemetry } = loadStateApi();
+
+  // Consecutive cumulative app-server turns should diff instead of double-counting
+  const cumState = {
+    activeThreadId: 't-cum',
+    threads: [{ id: 't-cum', status: 'completed' }],
+    turnsByThread: new Map([
+      ['t-cum', [
+        { id: 'u1', status: 'completed', events: [], usage: { inputTokens: 1000, outputTokens: 100, cachedTokens: 800, isCumulative: true } },
+        { id: 'u2', status: 'completed', events: [], usage: { inputTokens: 2500, outputTokens: 300, cachedTokens: 2000, isCumulative: true } },
+        { id: 'u3', status: 'completed', events: [], usage: { inputTokens: 4000, outputTokens: 500, cachedTokens: 3400, isCumulative: true } },
+      ]],
+    ]),
+  };
+  const cumTel = getThreadTelemetry(cumState);
+  assert.equal(cumTel.usage.inputTokens, 4000);
+  assert.equal(cumTel.usage.outputTokens, 500);
+  assert.equal(cumTel.usage.cachedTokens, 3400);
+  assert.equal(cumTel.usage.totalTokens, 4500);
+  assert.equal(cumTel.usage.cacheHitRate, 85);
+
+  // Non-cumulative per-turn usage sums directly
+  const perTurnState = {
+    activeThreadId: 't-inc',
+    threads: [{ id: 't-inc', status: 'completed' }],
+    turnsByThread: new Map([
+      ['t-inc', [
+        { id: 'p1', status: 'completed', events: [], usage: { inputTokens: 200, outputTokens: 50, cachedTokens: 100 } },
+        { id: 'p2', status: 'completed', events: [], usage: { inputTokens: 300, outputTokens: 70, cachedTokens: 250 } },
+      ]],
+    ]),
+  };
+  const perTurnTel = getThreadTelemetry(perTurnState);
+  assert.equal(perTurnTel.usage.inputTokens, 500);
+  assert.equal(perTurnTel.usage.outputTokens, 120);
+  assert.equal(perTurnTel.usage.cachedTokens, 350);
+  assert.equal(perTurnTel.usage.totalTokens, 620);
+  assert.equal(perTurnTel.usage.cacheHitRate, 70);
+
+  // Non-monotonic cumulative fallback adds directly instead of producing negative numbers
+  const resetState = {
+    activeThreadId: 't-reset',
+    threads: [{ id: 't-reset', status: 'completed' }],
+    turnsByThread: new Map([
+      ['t-reset', [
+        { id: 'r1', status: 'completed', events: [], usage: { inputTokens: 1000, outputTokens: 200, cachedTokens: 900, isCumulative: true } },
+        { id: 'r2', status: 'completed', events: [], usage: { inputTokens: 400, outputTokens: 80, cachedTokens: 200, isCumulative: true } },
+      ]],
+    ]),
+  };
+  const resetTel = getThreadTelemetry(resetState);
+  assert.equal(resetTel.usage.inputTokens, 1400);
+  assert.equal(resetTel.usage.outputTokens, 280);
+  assert.equal(resetTel.usage.cachedTokens, 1100);
+  assert.equal(resetTel.usage.totalTokens, 1680);
+  assert.equal(Math.round(resetTel.usage.cacheHitRate * 10) / 10, 78.6);
 });
