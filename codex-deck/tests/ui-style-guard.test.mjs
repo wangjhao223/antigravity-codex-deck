@@ -1,0 +1,338 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import vm from 'node:vm';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const publicDir = join(__dirname, '..', 'sidecars', 'codex-deck', 'public');
+const appCss = readFileSync(join(publicDir, 'app.css'), 'utf8');
+const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
+const markdownSrc = readFileSync(join(publicDir, 'markdown.js'), 'utf8');
+const diffSrc = readFileSync(join(publicDir, 'diff.js'), 'utf8');
+
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
+}
+
+function loadDiffApi() {
+  const sandbox = { window: {} };
+  sandbox.globalThis = sandbox.window;
+  vm.runInNewContext(markdownSrc, sandbox, { filename: 'markdown.js' });
+  vm.runInNewContext(diffSrc, sandbox, { filename: 'diff.js' });
+  return sandbox.window.CodexDeck;
+}
+
+function countOccurrences(text, ch) {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === ch) count += 1;
+  }
+  return count;
+}
+
+test('CSS guard: braces balanced and typography/interaction redlines satisfied', () => {
+  const cleanCss = stripCssComments(appCss);
+
+  // Strict brace balance (both raw and comment-stripped)
+  assert.equal(
+    countOccurrences(appCss, '{'),
+    countOccurrences(appCss, '}'),
+    'raw app.css braces must be balanced',
+  );
+  assert.equal(
+    countOccurrences(cleanCss, '{'),
+    countOccurrences(cleanCss, '}'),
+    'comment-stripped app.css braces must be balanced',
+  );
+
+  // No font-size < 12px and no fractional px font-size
+  const badFontSizes = [];
+  const fsRegex = /font-size\s*:\s*([^;}\n]+)/gi;
+  let match;
+  while ((match = fsRegex.exec(cleanCss)) !== null) {
+    const val = match[1].trim();
+    const pxMatch = val.match(/^(-?\d+(?:\.\d+)?)px\b/i);
+    if (!pxMatch) continue;
+    const size = Number.parseFloat(pxMatch[1]);
+    if (size < 12 || !Number.isInteger(size)) {
+      const line = cleanCss.slice(0, match.index).split('\n').length;
+      badFontSizes.push(`L${line}: font-size: ${val}`);
+    }
+  }
+  assert.deepEqual(badFontSizes, [], `disallowed font-size values: ${badFontSizes.join(', ')}`);
+
+  // Forbidden font smoothing / ligature-related text-rendering values
+  assert.doesNotMatch(
+    cleanCss,
+    /-webkit-font-smoothing\s*:\s*antialiased\b/i,
+    'must not force -webkit-font-smoothing: antialiased',
+  );
+  assert.doesNotMatch(
+    cleanCss,
+    /text-rendering\s*:\s*optimizeLegibility\b/i,
+    'must not force text-rendering: optimizeLegibility',
+  );
+
+  // font-variant-ligatures: none applied to code/pre
+  assert.match(
+    cleanCss,
+    /(?:^|[,}\s])(?:code|pre)\b[^{]*\{[^}]*font-variant-ligatures\s*:\s*none\b/is,
+    'code/pre blocks must disable font ligatures',
+  );
+
+  // .ui-icon must have pointer-events: none
+  assert.match(
+    cleanCss,
+    /\.ui-icon\s*\{[^}]*pointer-events\s*:\s*none\b/is,
+    '.ui-icon must set pointer-events: none',
+  );
+
+  // Zero undefined internal CSS custom properties without fallback
+  const definedVars = new Set();
+  const defRegex = /(--[a-zA-Z0-9_-]+)\s*:/g;
+  while ((match = defRegex.exec(cleanCss)) !== null) {
+    definedVars.add(match[1]);
+  }
+  const missingVars = [];
+  const varRegex = /var\(\s*(--[a-zA-Z0-9_-]+)\s*(,)?/g;
+  while ((match = varRegex.exec(cleanCss)) !== null) {
+    const varName = match[1];
+    const hasFallback = Boolean(match[2]);
+    if (!definedVars.has(varName) && !hasFallback) {
+      const line = cleanCss.slice(0, match.index).split('\n').length;
+      missingVars.push(`L${line}: var(${varName})`);
+    }
+  }
+  assert.deepEqual(missingVars, [], `undefined CSS vars without fallback: ${missingVars.join(', ')}`);
+
+  // Key Diff DOM classes must all be defined
+  const requiredDiffSelectors = [
+    '.diff-file-card',
+    '.diff-tools',
+    '.diff-patch',
+    '.diff-row',
+    '.diff-add',
+    '.diff-del',
+    '.diff-hunk',
+    '.diff-split-row',
+    '.diff-split-cell',
+    '.diff-file-item.is-selected',
+  ];
+  for (const selector of requiredDiffSelectors) {
+    assert.ok(cleanCss.includes(selector), `missing required CSS selector: ${selector}`);
+  }
+
+  // Stacking & failure-state regression guards
+  assert.match(
+    cleanCss,
+    /\.main-pane\s*\{[^}]*container-type\s*:\s*inline-size[^}]*\}/is,
+    '.main-pane should retain inline-size container query',
+  );
+  assert.match(
+    cleanCss,
+    /\.main-pane\s*\{[^}]*z-index\s*:\s*calc\(\s*var\(--z-base\)\s*\+\s*1\s*\)/is,
+    '.main-pane must lift its stacking context above wide-layout sidebars and drawers',
+  );
+  assert.match(
+    cleanCss,
+    /\.event-status-line\.is-failed\b/,
+    '.event-status-line.is-failed must be styled for failed status/subagent lines',
+  );
+});
+
+test('index.html guard: all ?v=N static asset versions are identical positive integers', () => {
+  const versionMatches = [...indexHtml.matchAll(/(?:href|src)=["'][^"'?]+\?v=([^"'&#]+)["']/g)];
+  assert.ok(versionMatches.length >= 6, `expected at least 6 versioned assets, got ${versionMatches.length}`);
+
+  const versions = versionMatches.map((m) => m[1]);
+  for (const v of versions) {
+    assert.match(v, /^[1-9]\d*$/, `asset version must be a positive integer, got: ${v}`);
+  }
+  const unique = new Set(versions);
+  assert.equal(unique.size, 1, `all asset versions must match, got: ${versions.join(', ')}`);
+});
+
+test('diff.js: parseUnifiedDiffFiles parses multi-file diffs, exact line numbers, metadata, and filters noise', () => {
+  const { parseUnifiedDiffFiles } = loadDiffApi();
+  const sample = [
+    'diff --git a/src/old.js b/src/new.js',
+    'similarity index 90%',
+    'rename from src/old.js',
+    'rename to src/new.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/old.js',
+    '+++ b/src/new.js',
+    '@@ -10,4 +20,5 @@ function greet() {',
+    ' const a = 1;',
+    '-const b = 2;',
+    '+const b = 3;',
+    '+const c = 4;',
+    ' return a + b;',
+    'diff --git a/assets/logo.png b/assets/logo.png',
+    'new file mode 100644',
+    'index 0000000..3333333',
+    'Binary files /dev/null and b/assets/logo.png differ',
+    'diff --git a/src/deleted.js b/src/deleted.js',
+    'deleted file mode 100644',
+    'index 4444444..0000000',
+    '--- a/src/deleted.js',
+    '+++ /dev/null',
+    '@@ -1,1 +0,0 @@',
+    '-export const dead = true;',
+  ].join('\n');
+
+  const files = parseUnifiedDiffFiles(sample);
+  assert.equal(files.length, 3);
+
+  const renamed = files[0];
+  assert.equal(renamed.path, 'src/new.js');
+  assert.equal(renamed.oldPath, 'src/old.js');
+  assert.equal(renamed.status, 'renamed');
+  assert.equal(renamed.additions, 2);
+  assert.equal(renamed.deletions, 1);
+  assert.equal(renamed.lineCount, 5);
+  assert.deepEqual([...renamed.metaLines], ['rename from src/old.js', 'rename to src/new.js']);
+  // Ensure noisy headers were filtered out of metaLines and hunk lines
+  assert.ok(renamed.metaLines.every((l) => !l.startsWith('index ') && !l.startsWith('---') && !l.startsWith('+++') && !l.startsWith('similarity index')));
+  assert.deepEqual(
+    Array.from(renamed.hunks[0].lines, (l) => [l.type, l.oldLine, l.newLine, l.text]),
+    [
+      ['ctx', 10, 20, 'const a = 1;'],
+      ['del', 11, null, 'const b = 2;'],
+      ['add', null, 21, 'const b = 3;'],
+      ['add', null, 22, 'const c = 4;'],
+      ['ctx', 12, 23, 'return a + b;'],
+    ],
+  );
+
+  const binary = files[1];
+  assert.equal(binary.path, 'assets/logo.png');
+  assert.equal(binary.status, 'added');
+  assert.ok(binary.metaLines.some((l) => l.startsWith('Binary files ')));
+
+  const deleted = files[2];
+  assert.equal(deleted.path, 'src/deleted.js');
+  assert.equal(deleted.status, 'deleted');
+  assert.equal(deleted.deletions, 1);
+  assert.equal(deleted.additions, 0);
+});
+
+test('diff.js: renderUnifiedDiffHtml supports unified, split pairing, wrapLines, auto-collapse, XSS escaping, and raw patch fallback', () => {
+  const { renderUnifiedDiffHtml } = loadDiffApi();
+  const sample = [
+    'diff --git a/app.js b/app.js',
+    'index 111..222 100644',
+    '--- a/app.js',
+    '+++ b/app.js',
+    '@@ -1,3 +1,4 @@',
+    ' line1',
+    '-oldA <script>alert(1)</script>',
+    '+newA <img src=x onerror=alert(2)>',
+    '+newB',
+    ' line3',
+  ].join('\n');
+
+  // Unified mode + wrapLines
+  const unifiedHtml = renderUnifiedDiffHtml(sample, { viewMode: 'unified', wrapLines: true });
+  assert.match(unifiedHtml, /class="diff-patch is-wrap is-unified"/);
+  assert.match(unifiedHtml, /class="diff-row diff-add"/);
+  assert.match(unifiedHtml, /class="diff-row diff-del"/);
+  assert.match(unifiedHtml, /class="diff-row diff-hunk"/);
+  assert.match(unifiedHtml, /<span class="diff-ln diff-ln-old">2<\/span>/);
+  assert.match(unifiedHtml, /<span class="diff-ln diff-ln-new">2<\/span>/);
+  assert.match(unifiedHtml, /<span class="diff-sign">\+<\/span>/);
+  assert.doesNotMatch(unifiedHtml, /<script>/i);
+  assert.doesNotMatch(unifiedHtml, /<img\s/i);
+  assert.match(unifiedHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(unifiedHtml, /&lt;img src=x onerror=alert\(2\)&gt;/);
+
+  // Split mode pairs consecutive del/add and uses .diff-empty for surplus line
+  const splitHtml = renderUnifiedDiffHtml(sample, { viewMode: 'split', wrapLines: false });
+  assert.match(splitHtml, /class="diff-patch is-split"/);
+  assert.match(splitHtml, /class="diff-split-row"/);
+  assert.match(splitHtml, /class="diff-split-cell diff-split-left diff-del"/);
+  assert.match(splitHtml, /class="diff-split-cell diff-split-right diff-add"/);
+  assert.match(splitHtml, /class="diff-split-cell diff-split-left diff-empty"/);
+
+  // >350 lines auto-collapse & manual expand
+  const bigLines = ['diff --git a/big.txt b/big.txt', '@@ -1,360 +1,360 @@'];
+  for (let i = 1; i <= 360; i += 1) {
+    bigLines.push(`+line ${i}`);
+  }
+  const bigDiff = bigLines.join('\n');
+
+  const autoCollapsed = renderUnifiedDiffHtml(bigDiff);
+  assert.match(autoCollapsed, /diff-file-card is-collapsed/);
+  assert.match(autoCollapsed, /diff-collapsed-bar/);
+  assert.match(autoCollapsed, /展开 360 行变更/);
+  assert.doesNotMatch(autoCollapsed, /class="diff-patch/);
+
+  const manuallyExpanded = renderUnifiedDiffHtml(bigDiff, {
+    collapsedFiles: { 'big.txt': false },
+  });
+  assert.doesNotMatch(manuallyExpanded, /is-collapsed/);
+  assert.match(manuallyExpanded, /class="diff-patch is-unified"/);
+  assert.match(manuallyExpanded, /line 360/);
+
+  // Non-`diff --git` pure patch fallback + XSS escaping on header path
+  const rawPatch = [
+    '@@ -1,1 +1,2 @@',
+    '-const bad = "<script>";',
+    '+const good = "<img src=x onerror=1>";',
+    '+const extra = 1;',
+  ].join('\n');
+  const rawHtml = renderUnifiedDiffHtml(rawPatch);
+  assert.match(rawHtml, /class="diff-file-card"/);
+  assert.match(rawHtml, /data-diff-file="patch"/);
+  assert.match(rawHtml, /diff-count-add">\+2</);
+  assert.match(rawHtml, /diff-count-del">-1</);
+  assert.doesNotMatch(rawHtml, /<script>/i);
+  assert.doesNotMatch(rawHtml, /<img\s/i);
+});
+
+test('diff.js: renderDiffDrawerHtml renders view mode toggle, wrap toggle, and selected file state', () => {
+  const { renderDiffDrawerHtml } = loadDiffApi();
+  const thread = { id: 't1', cwd: '/repo', workspaceMode: 'direct' };
+  const diffState = {
+    loading: false,
+    error: null,
+    actionBusy: false,
+    actionResult: null,
+    selectedFilePath: 'src/b.js',
+    viewMode: 'split',
+    wrapLines: true,
+    collapsedFiles: {},
+    data: {
+      isGitRepo: true,
+      branch: 'main',
+      truncated: false,
+      summary: { filesChanged: 2, additions: 3, deletions: 1 },
+      files: [
+        { path: 'src/a.js', status: 'M', additions: 1, deletions: 0 },
+        { path: 'src/b.js', status: 'A', additions: 2, deletions: 1 },
+      ],
+      diff: [
+        'diff --git a/src/a.js b/src/a.js',
+        '@@ -1,1 +1,2 @@',
+        ' a',
+        '+a2',
+        'diff --git a/src/b.js b/src/b.js',
+        '@@ -1,1 +1,2 @@',
+        '-b0',
+        '+b1',
+        '+b2',
+      ].join('\n'),
+    },
+  };
+
+  const html = renderDiffDrawerHtml({ thread, diffState });
+  assert.match(html, /data-action="set-diff-view-mode" data-mode="unified">单栏<\/button>/);
+  assert.match(html, /class="diff-mode-btn is-active" data-action="set-diff-view-mode" data-mode="split">双栏<\/button>/);
+  assert.match(html, /class="diff-tool-btn is-active" data-action="toggle-diff-wrap">折行<\/button>/);
+  assert.match(html, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/b\.js"/);
+  assert.doesNotMatch(html, /class="diff-file-item is-selected" data-action="select-diff-file" data-file-path="src\/a\.js"/);
+  assert.match(html, /diff-file-card is-active-file" data-diff-file="src\/b\.js"/);
+  assert.match(html, /class="diff-patch is-wrap is-split"/);
+});

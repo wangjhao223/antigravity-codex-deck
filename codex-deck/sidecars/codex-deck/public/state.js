@@ -5,6 +5,24 @@
   'use strict';
 
 const COMPOSER_PREFS_STORAGE_KEY = 'codex_deck_composer_prefs';
+const DIFF_VIEW_MODE_STORAGE_KEY = 'codex_deck_diff_view_mode';
+const DIFF_WRAP_STORAGE_KEY = 'codex_deck_diff_wrap';
+
+function loadDiffViewMode() {
+  try {
+    return global.localStorage?.getItem(DIFF_VIEW_MODE_STORAGE_KEY) === 'split' ? 'split' : 'unified';
+  } catch {
+    return 'unified';
+  }
+}
+
+function loadDiffWrapLines() {
+  try {
+    return global.localStorage?.getItem(DIFF_WRAP_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 const VALID_EFFORT_LABELS = {
   none: '无 (none)',
@@ -117,15 +135,7 @@ function createAppStore() {
     openDropdown: null, // 'project' | 'model' | 'effort' | 'permission' | null
     showArchived: false,
 
-    diff: {
-      threadId: null,
-      loading: false,
-      error: null,
-      data: null,
-      actionBusy: false,
-      actionResult: null,
-      selectedFilePath: '',
-    },
+    diff: createEmptyDiffState(),
 
     expandedKeys: new Set(), // remembers open <details> keys across re-renders
     busyApprovals: new Set(),
@@ -488,7 +498,7 @@ function createAppStore() {
               || state.threads.find((t) => !t.archived)
               || null;
             state.activeThreadId = nextThread ? nextThread.id : null;
-            state.diff = createEmptyDiffState();
+            state.diff = createEmptyDiffState(state.diff);
           }
           emit();
           break;
@@ -671,7 +681,13 @@ function createAppStore() {
   };
 }
 
-function createEmptyDiffState() {
+function createEmptyDiffState(prefs = null) {
+  const viewMode = prefs?.viewMode === 'split'
+    ? 'split'
+    : (prefs?.viewMode === 'unified' ? 'unified' : loadDiffViewMode());
+  const wrapLines = typeof prefs?.wrapLines === 'boolean'
+    ? prefs.wrapLines
+    : loadDiffWrapLines();
   return {
     threadId: null,
     loading: false,
@@ -680,6 +696,9 @@ function createEmptyDiffState() {
     actionBusy: false,
     actionResult: null,
     selectedFilePath: '',
+    viewMode,
+    wrapLines,
+    collapsedFiles: {},
   };
 }
 

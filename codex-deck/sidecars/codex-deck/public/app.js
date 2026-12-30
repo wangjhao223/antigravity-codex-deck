@@ -1214,14 +1214,54 @@ function formatFileSize(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function getSafePreviewUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('blob:') || /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(s)) return s;
+  if (/^\/api\//.test(s) && !s.startsWith('//')) return s;
+  return '';
+}
+
+function revokeAttachmentPreview(att) {
+  const url = att?.previewUrl;
+  if (typeof url === 'string' && url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function revokeAllAttachmentPreviews(list) {
+  if (!Array.isArray(list)) return;
+  for (const att of list) {
+    revokeAttachmentPreview(att);
+  }
+}
+
+function serializeAttachmentsForApi(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((att) => ({
+    path: att.path,
+    name: att.name,
+    isImage: Boolean(att.isImage),
+    size: Number(att.size || 0),
+  }));
+}
+
 function addComposerAttachments(files = []) {
   if (!Array.isArray(files) || files.length === 0) return;
   const state = store.getState();
   const existing = new Set(state.composerAttachments.map((f) => f.path));
   let added = 0;
   for (const f of files) {
-    if (!f || !f.path || existing.has(f.path)) continue;
+    if (!f || !f.path || existing.has(f.path)) {
+      revokeAttachmentPreview(f);
+      continue;
+    }
     existing.add(f.path);
+    const previewUrl = f.isImage ? getSafePreviewUrl(f.previewUrl) : '';
     state.composerAttachments = [
       ...state.composerAttachments,
       {
@@ -1229,6 +1269,7 @@ function addComposerAttachments(files = []) {
         name: f.name || f.path.split(/[\\/]/).pop() || 'file',
         isImage: Boolean(f.isImage),
         size: Number(f.size || 0),
+        ...(previewUrl ? { previewUrl } : {}),
       },
     ];
     added += 1;
@@ -1241,7 +1282,15 @@ function addComposerAttachments(files = []) {
 
 function removeComposerAttachment(path) {
   const state = store.getState();
-  state.composerAttachments = state.composerAttachments.filter((f) => f.path !== path);
+  const next = [];
+  for (const f of state.composerAttachments) {
+    if (f.path === path) {
+      revokeAttachmentPreview(f);
+    } else {
+      next.push(f);
+    }
+  }
+  state.composerAttachments = next;
   renderComposerAttachments(state);
   store.notify(true);
 }
@@ -1255,14 +1304,20 @@ function renderComposerAttachments(state) {
     return;
   }
   els.composerAttachments.classList.remove('hidden');
-  els.composerAttachments.innerHTML = list.map((att) => `
-    <span class="attachment-chip ${att.isImage ? 'is-image' : ''}" title="${escapeHtml(att.path)}">
-      <span class="attachment-chip-icon">${att.isImage ? ICONS.image : ICONS.file}</span>
-      <span class="attachment-chip-name">${escapeHtml(att.name)}</span>
-      ${att.size ? `<span class="attachment-chip-size">${escapeHtml(formatFileSize(att.size))}</span>` : ''}
-      <button type="button" class="attachment-chip-remove" data-action="remove-attachment" data-path="${escapeHtml(att.path)}" title="移除附件" aria-label="移除附件">×</button>
-    </span>
-  `).join('');
+  els.composerAttachments.innerHTML = list.map((att) => {
+    const safePreview = att.isImage ? getSafePreviewUrl(att.previewUrl) : '';
+    const mediaHtml = safePreview
+      ? `<span class="att-thumb-wrap"><img class="att-thumb" src="${escapeHtml(safePreview)}" alt=""><span class="att-preview-popover" aria-hidden="true"><img src="${escapeHtml(safePreview)}" alt=""></span></span>`
+      : `<span class="attachment-chip-icon">${att.isImage ? ICONS.image : ICONS.file}</span>`;
+    return `
+      <span class="attachment-chip ${att.isImage ? 'is-image' : ''}" title="${escapeHtml(att.path)}">
+        ${mediaHtml}
+        <span class="attachment-chip-name">${escapeHtml(att.name)}</span>
+        ${att.size ? `<span class="attachment-chip-size">${escapeHtml(formatFileSize(att.size))}</span>` : ''}
+        <button type="button" class="attachment-chip-remove" data-action="remove-attachment" data-path="${escapeHtml(att.path)}" title="移除附件" aria-label="移除附件">×</button>
+      </span>
+    `;
+  }).join('');
 }
 
 async function handlePickAttachments() {
@@ -1313,7 +1368,20 @@ async function handleBrowserFilesUpload(fileList) {
         mimeType: file.type || '',
       });
       if (saved?.path) {
-        uploaded.push(saved);
+        const isImg = Boolean(saved.isImage) || /^image\//i.test(file.type || '');
+        let previewUrl = getSafePreviewUrl(saved.previewUrl);
+        if (!previewUrl && isImg && typeof URL?.createObjectURL === 'function') {
+          try {
+            previewUrl = URL.createObjectURL(file);
+          } catch {
+            previewUrl = '';
+          }
+        }
+        uploaded.push({
+          ...saved,
+          isImage: isImg,
+          ...(previewUrl ? { previewUrl } : {}),
+        });
       }
     } catch (err) {
       showToast(err?.message || `导入 ${file.name} 失败`, 'error');
@@ -1849,6 +1917,41 @@ async function copyText(text, successMsg = '已复制到剪贴板') {
       showToast('复制失败，请手动复制', 'error');
     }
   }
+}
+
+function flashCopyFeedback(btn) {
+  if (!(btn instanceof Element)) return;
+  if (btn._copyTimer) {
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(btn.dataset, 'copyOrigHtml')) {
+    btn.dataset.copyOrigHtml = btn.innerHTML;
+  }
+  const origHtml = btn.dataset.copyOrigHtml;
+  btn.classList.add('is-copied');
+
+  const iconEl = btn.querySelector('svg.ui-icon');
+  const labelSpan = btn.querySelector('span');
+  if (iconEl) {
+    iconEl.outerHTML = ICONS.check;
+    if (labelSpan && labelSpan.textContent?.trim()) {
+      labelSpan.textContent = '已复制';
+    }
+  } else if (btn.hasAttribute('data-copy-code')) {
+    btn.textContent = '已复制';
+  } else {
+    btn.innerHTML = `${ICONS.check}<span>已复制</span>`;
+  }
+
+  btn._copyTimer = setTimeout(() => {
+    btn.classList.remove('is-copied');
+    if (Object.prototype.hasOwnProperty.call(btn.dataset, 'copyOrigHtml')) {
+      btn.innerHTML = origHtml;
+      delete btn.dataset.copyOrigHtml;
+    }
+    btn._copyTimer = null;
+  }, 1400);
 }
 
 async function handleOpenExternalLink(rawHref) {
@@ -2501,7 +2604,7 @@ async function selectThread(threadId) {
   if (state.layoutMode === 'narrow') {
     state.sidebarOpen = false;
   }
-  state.diff = createEmptyDiffState();
+  state.diff = createEmptyDiffState(state.diff);
   autoScrollEnabled = true;
   store.notify(true);
 
@@ -2524,7 +2627,7 @@ function enterNewThreadDraft(projectId = null) {
     state.activeProjectId = projectId;
   }
   state.activeThreadId = null;
-  state.diff = createEmptyDiffState();
+  state.diff = createEmptyDiffState(state.diff);
   if (state.layoutMode === 'narrow') {
     state.sidebarOpen = false;
   }
@@ -2646,7 +2749,8 @@ async function handleSendComposer() {
       const turnOpts = {};
       if (activeThread.serviceTier) turnOpts.serviceTier = activeThread.serviceTier;
       if (activeThread.approvalsReviewer) turnOpts.approvalsReviewer = activeThread.approvalsReviewer;
-      const res = await api.startTurn(activeThread.id, prompt, [], attachments, turnOpts);
+      const res = await api.startTurn(activeThread.id, prompt, [], serializeAttachmentsForApi(attachments), turnOpts);
+      revokeAllAttachmentPreviews(attachments);
       if (res?.turn) {
         store.upsertTurn(activeThread.id, res.turn);
       }
@@ -2681,7 +2785,7 @@ async function handleSendComposer() {
     permissionMode: state.draft.permissionMode || 'supervised',
     workspaceMode: worktreeEligible && state.draft.workspaceMode === 'worktree' ? 'worktree' : 'direct',
     initialPrompt: prompt,
-    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(attachments.length > 0 ? { attachments: serializeAttachmentsForApi(attachments) } : {}),
   };
 
   try {
@@ -2691,6 +2795,7 @@ async function handleSendComposer() {
     autoResizeTextarea();
     autoScrollEnabled = true;
     const res = await api.createThread(payload);
+    revokeAllAttachmentPreviews(attachments);
     if (res?.thread) {
       store.upsertThread(res.thread);
       state.activeThreadId = res.thread.id;
@@ -3532,7 +3637,7 @@ function renderTopbar(state) {
     <div class="topbar-left">
       <button type="button" class="btn btn-ghost btn-icon ${leftExpanded ? 'is-active-toggle' : ''}" data-action="toggle-left-sidebar" title="${leftExpanded ? '收起左侧边栏' : '展开左侧边栏'}">${ICONS.panelLeft}</button>
       ${isNarrow || state.sidebarCollapsed
-        ? `<button type="button" class="btn btn-ghost btn-xs" data-action="new-thread" ${state.projects.length ? '' : 'disabled'} title="新建对话">${ICONS.plus}<span>新建</span></button>`
+        ? `<button type="button" class="btn btn-ghost btn-xs" data-action="new-thread" ${state.projects.length ? '' : 'disabled'} title="新建对话">${ICONS.plus}<span class="topbar-btn-label">新建</span></button>`
         : ''}
       <div class="topbar-title-group">
         <span class="topbar-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</span>
@@ -3552,14 +3657,14 @@ function renderTopbar(state) {
         ? '<span class="badge badge-warn" title="app-server 不可用，已自动降级为 codex exec">兼容模式</span>'
         : ''}
       <div class="topbar-group">
-        <button type="button" class="btn btn-xs ${thread?.goal ? 'btn-ghost topbar-goal-btn has-goal is-' + escapeHtml(getGoalStatusMeta(thread.goal.status).tone) : 'btn-ghost topbar-goal-btn'}" data-action="open-goal-modal" title="${thread?.goal ? `持续目标（${getGoalStatusMeta(thread.goal.status).label}）：${escapeHtml(thread.goal.objective)}` : '开启持续目标模式 (/goal)'}" aria-label="持续目标">${ICONS.target}${isNarrow ? '' : '<span>持续目标</span>'}${thread?.goal && (thread.goal.status === 'active' || thread.goal.status === 'paused') ? `<span class="goal-status-dot is-${escapeHtml(getGoalStatusMeta(thread.goal.status).tone)}"></span>` : ''}</button>
+        <button type="button" class="btn btn-xs ${thread?.goal ? 'btn-ghost topbar-goal-btn has-goal is-' + escapeHtml(getGoalStatusMeta(thread.goal.status).tone) : 'btn-ghost topbar-goal-btn'}" data-action="open-goal-modal" title="${thread?.goal ? `持续目标（${getGoalStatusMeta(thread.goal.status).label}）：${escapeHtml(thread.goal.objective)}` : '开启持续目标模式 (/goal)'}" aria-label="持续目标">${ICONS.target}${isNarrow ? '' : '<span class="topbar-btn-label">持续目标</span>'}${thread?.goal && (thread.goal.status === 'active' || thread.goal.status === 'paused') ? `<span class="goal-status-dot is-${escapeHtml(getGoalStatusMeta(thread.goal.status).tone)}"></span>` : ''}</button>
         ${moreMenuHtml}
       </div>
       <span class="topbar-divider" aria-hidden="true"></span>
       <div class="topbar-segmented" role="group" aria-label="右侧工作区">
-        <button type="button" class="topbar-seg-btn ${sideActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="side" aria-pressed="${sideActive ? 'true' : 'false'}" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span>侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
+        <button type="button" class="topbar-seg-btn ${sideActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="side" aria-pressed="${sideActive ? 'true' : 'false'}" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span class="topbar-btn-label">侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
         ${thread
-          ? `<button type="button" class="topbar-seg-btn ${diffActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="diff" aria-pressed="${diffActive ? 'true' : 'false'}" title="查看文件改动与 Worktree">${ICONS.diff}<span>${escapeHtml(diffBadgeText)}</span></button>`
+          ? `<button type="button" class="topbar-seg-btn ${diffActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="diff" aria-pressed="${diffActive ? 'true' : 'false'}" title="查看文件改动与 Worktree">${ICONS.diff}<span class="topbar-btn-label">${escapeHtml(diffBadgeText)}</span></button>`
           : ''}
       </div>
       <span class="topbar-divider" aria-hidden="true"></span>
@@ -3810,42 +3915,16 @@ function renderChatStream(state) {
 
   const turns = getActiveTurns(state);
   const activeApprovals = getActivePendingApprovals(state);
-  const headerSig = `thread:${thread.id}:${thread.cwd}:${thread.worktreeBranch || ''}:${thread.providerThreadId || ''}:${turns.length}`;
 
   // Build or reset thread wrapper if switched thread or returning from draft/onboarding view
   if (container.dataset.threadId !== thread.id || !container.querySelector('#turns-stream')) {
     renderedTurnsMeta.clear();
     container.dataset.threadId = thread.id;
     delete container.dataset.viewSig;
-    container.innerHTML = `
-      <div id="thread-ctx-bar" class="thread-context-bar"></div>
-      <div id="turns-stream" class="turn-assistant-stream"></div>
-    `;
+    container.innerHTML = `<div id="turns-stream" class="turn-assistant-stream"></div>`;
   }
 
-  const ctxBar = container.querySelector('#thread-ctx-bar');
   const turnsStream = container.querySelector('#turns-stream');
-
-  if (ctxBar && ctxBar.dataset.sig !== headerSig) {
-    ctxBar.dataset.sig = headerSig;
-    ctxBar.innerHTML = `
-      <div class="thread-context-meta">
-        <span>目录：</span>
-        <span class="thread-context-cwd" title="${escapeHtml(thread.cwd || '')}">${escapeHtml(thread.cwd || '')}</span>
-        ${thread.workspaceMode === 'worktree' && thread.worktreeBranch
-          ? `<span class="badge badge-worktree">${escapeHtml(thread.worktreeBranch)}</span>`
-          : ''}
-      </div>
-      <div class="thread-context-actions">
-        ${thread.providerThreadId
-          ? `<button type="button" class="btn btn-xs" data-action="copy-resume">复制 codex resume</button>`
-          : ''}
-        ${turns.length > 0
-          ? `<button type="button" class="btn btn-xs" data-action="copy-summary">复制摘要</button>`
-          : ''}
-      </div>
-    `;
-  }
 
   if (!turnsStream) return;
 
@@ -3930,9 +4009,15 @@ function renderActivityDetailItemHtml(block, state) {
       : (block.exitCode === null || block.exitCode === undefined ? '已结束' : `exit ${block.exitCode}`);
     const exitCls = block.running ? '' : (block.exitCode === 0 ? 'is-ok' : 'is-fail');
 
+    const isFailed = !block.running && (
+      (block.exitCode !== null && block.exitCode !== undefined && block.exitCode !== 0)
+      || block.status === 'failed'
+      || block.status === 'error'
+    );
+
     return `
       <details class="event-command is-nested" data-block-key="${escapeHtml(block.key)}"${isExpanded ? ' open' : ''}>
-        <summary>
+        <summary class="${isFailed ? 'is-failed' : ''}">
           <span class="cmd-status-dot ${dotCls}"></span>
           <span class="cmd-summary-line" title="${escapeHtml(block.command)}">$ ${escapeHtml(firstLine)}</span>
           <span class="cmd-exit-pill ${exitCls}">${escapeHtml(exitLabel)}</span>
@@ -3955,9 +4040,10 @@ function renderActivityDetailItemHtml(block, state) {
       : block.changeKind === 'delete' ? '删除' : '修改';
 
     if (block.diff) {
+      const fcFailed = block.status === 'failed' || block.status === 'error';
       return `
         <details class="event-file-change is-nested" data-block-key="${escapeHtml(block.key)}"${isExpanded ? ' open' : ''}>
-          <summary>
+          <summary class="${fcFailed ? 'is-failed' : ''}">
             <span class="fc-kind ${kindCls}">${kindLabel}</span>
             <span class="fc-path">${escapeHtml(block.path)}</span>
             <span class="meta-dim">Diff</span>
@@ -3981,9 +4067,10 @@ function renderActivityDetailItemHtml(block, state) {
   if (block.kind === 'subagent') {
     const st = String(block.status || '').toLowerCase();
     const isRunning = st === 'running' || st === 'inprogress' || st === 'in_progress';
-    const dotCls = isRunning ? 'is-running' : (st === 'failed' || st === 'error' ? 'is-fail' : 'is-ok');
+    const isFailed = st === 'failed' || st === 'error';
+    const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
     return `
-      <div class="event-status-line">
+      <div class="event-status-line${isFailed ? ' is-failed' : ''}">
         <span class="cmd-status-dot ${dotCls}"></span>
         <span>子代理 ${escapeHtml(block.label)}${block.model ? ` (${escapeHtml(block.model)})` : ''}</span>
       </div>
@@ -4005,7 +4092,8 @@ function renderActivityDetailItemHtml(block, state) {
   }
 
   if (block.kind === 'status') {
-    return `<div class="event-status-line">• ${escapeHtml(block.message)}</div>`;
+    const isFailed = block.status === 'failed' || block.status === 'error' || block.level === 'error';
+    return `<div class="event-status-line${isFailed ? ' is-failed' : ''}">• ${escapeHtml(block.message)}</div>`;
   }
 
   return '';
@@ -4117,7 +4205,7 @@ function renderActivityGroupHtml(group, state, turn = null, totalActivityGroups 
 
   return `
     <details class="activity-group ${group.isRunning ? 'is-running' : ''}" data-block-key="${escapeHtml(group.key)}"${isExpanded ? ' open' : ''}>
-      <summary class="activity-group-summary" title="${escapeHtml(tooltip)}">
+      <summary class="activity-group-summary${!group.isRunning && group.hasError ? ' is-failed' : ''}" title="${escapeHtml(tooltip)}">
         ${group.isRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
         <span class="activity-group-title">${escapeHtml(headline)}</span>
         ${!group.isRunning && group.hasError ? `<span class="activity-error-note">含失败步骤</span>` : ''}
@@ -4236,7 +4324,7 @@ function renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix = f
 
   return `
     <details class="process-trace-fold${isLivePrefix ? ' is-live-prefix' : ''}${hasRunning ? ' is-running' : ''}" data-block-key="${escapeHtml(traceKey)}"${isOpen ? ' open' : ''}>
-      <summary class="process-trace-summary" title="${escapeHtml(fullLabel)}">
+      <summary class="process-trace-summary${!hasRunning && hasError ? ' is-failed' : ''}" title="${escapeHtml(fullLabel)}">
         <span class="process-trace-fold-icon" aria-hidden="true">${ICONS.spark}</span>
         ${hasRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
         <span class="process-trace-fold-label">${escapeHtml(fullLabel)}</span>
@@ -4398,8 +4486,11 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false 
   if (totalTokens > 0) {
     assistantFooterMetaParts.push(`<span class="turn-footer-meta-item" title="${escapeHtml(tokenBreakdownTitle)}">${formatCompactNumber(totalTokens)} tokens</span>`);
   }
+  const turnCompleteLineHtml = turn.status === 'completed' && replyText.length > 0
+    ? '<div class="turn-complete-line" aria-hidden="true"></div>'
+    : '';
   const assistantFooterHtml = showAssistantFooter
-    ? `<div class="assistant-turn-footer">
+    ? `${turnCompleteLineHtml}<div class="assistant-turn-footer">
         ${replyText.length > 0
           ? `<button type="button" class="turn-footer-btn" data-action="copy-turn-reply" data-turn-id="${escapeHtml(turn.id)}" title="复制本轮完整回复">${ICONS.copy}<span>复制</span></button>`
           : '<span></span>'}
@@ -6834,17 +6925,7 @@ function bindGlobalEvents() {
       const codeEl = copyCodeBtn.closest('.md-code-block')?.querySelector('pre code');
       if (codeEl) {
         await copyText(codeEl.textContent || '', '已复制代码');
-        if (copyCodeBtn._copyTimer) clearTimeout(copyCodeBtn._copyTimer);
-        if (!copyCodeBtn.dataset.defaultLabel) {
-          copyCodeBtn.dataset.defaultLabel = copyCodeBtn.textContent || '复制';
-        }
-        copyCodeBtn.classList.add('is-copied');
-        copyCodeBtn.textContent = '已复制';
-        copyCodeBtn._copyTimer = setTimeout(() => {
-          copyCodeBtn.classList.remove('is-copied');
-          copyCodeBtn.textContent = copyCodeBtn.dataset.defaultLabel || '复制';
-          copyCodeBtn._copyTimer = null;
-        }, 1500);
+        flashCopyFeedback(copyCodeBtn);
       }
       return;
     }
@@ -6990,6 +7071,7 @@ function bindGlobalEvents() {
         const sid = actionEl.getAttribute('data-agent-thread-id') || '';
         if (sid) {
           await copyText(`codex resume ${sid}`, '已复制子代理恢复命令');
+          flashCopyFeedback(actionEl);
         }
         break;
       }
@@ -7433,6 +7515,7 @@ function bindGlobalEvents() {
         const turn = turns.find((item) => item.id === tid);
         if (turn?.prompt) {
           await copyText(turn.prompt, '已复制该条指令');
+          flashCopyFeedback(actionEl);
         }
         break;
       }
@@ -7443,6 +7526,7 @@ function bindGlobalEvents() {
         const replyText = extractTurnReplyText(turn);
         if (replyText) {
           await copyText(replyText, '已复制回复内容');
+          flashCopyFeedback(actionEl);
         }
         break;
       }
@@ -7521,11 +7605,55 @@ function bindGlobalEvents() {
       case 'select-diff-file': {
         const filePath = actionEl.getAttribute('data-file-path') || '';
         state.diff.selectedFilePath = filePath;
+        if (filePath) {
+          state.diff.collapsedFiles = {
+            ...(state.diff.collapsedFiles || {}),
+            [filePath]: false,
+          };
+        }
         store.notify(true);
         requestAnimationFrame(() => {
           const targetHeader = els.diffDrawer.querySelector(`[data-diff-file="${CSS.escape(filePath)}"]`);
           targetHeader?.scrollIntoView({ block: 'start', behavior: 'smooth' });
         });
+        break;
+      }
+      case 'set-diff-view-mode': {
+        const mode = actionEl.getAttribute('data-mode') === 'split' ? 'split' : 'unified';
+        if (state.diff.viewMode !== mode) {
+          state.diff.viewMode = mode;
+          try {
+            global.localStorage?.setItem('codex_deck_diff_view_mode', mode);
+          } catch {
+            // ignore storage errors
+          }
+          store.notify(true);
+        }
+        break;
+      }
+      case 'toggle-diff-wrap': {
+        const nextWrap = !state.diff.wrapLines;
+        state.diff.wrapLines = nextWrap;
+        try {
+          global.localStorage?.setItem('codex_deck_diff_wrap', nextWrap ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+        store.notify(true);
+        break;
+      }
+      case 'toggle-diff-file': {
+        const filePath = actionEl.getAttribute('data-file-path') || '';
+        if (!filePath) break;
+        const card = actionEl.closest('[data-diff-file]');
+        const curCollapsed = card
+          ? card.classList.contains('is-collapsed')
+          : Boolean(state.diff.collapsedFiles?.[filePath]);
+        state.diff.collapsedFiles = {
+          ...(state.diff.collapsedFiles || {}),
+          [filePath]: !curCollapsed,
+        };
+        store.notify(true);
         break;
       }
       case 'worktree-merge':
@@ -7540,6 +7668,7 @@ function bindGlobalEvents() {
       case 'copy-patch':
         if (state.patchModal) {
           await copyText(state.patchModal.patch, 'Patch 已复制到剪贴板');
+          flashCopyFeedback(actionEl);
         }
         break;
       case 'download-patch':
