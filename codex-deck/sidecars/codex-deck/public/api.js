@@ -27,6 +27,19 @@
     return resolveSidecarToken();
   }
 
+  function resolveSidecarOrigin() {
+    const injected =
+      typeof global.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object'
+      && global.__ANTIGRAVITY_SIDECAR_CONFIG__ !== null
+        ? global.__ANTIGRAVITY_SIDECAR_CONFIG__
+        : null;
+    const rawOrigin = injected?.origin || injected?.baseUrl || '';
+    if (typeof rawOrigin === 'string' && /^https?:\/\//i.test(rawOrigin.trim())) {
+      return rawOrigin.trim().replace(/\/+$/, '');
+    }
+    return '';
+  }
+
   function hostFetch(url, options = {}) {
     const sidecarFetch = global.sidecar && typeof global.sidecar.fetch === 'function'
       ? global.sidecar.fetch.bind(global.sidecar)
@@ -34,12 +47,26 @@
     if (sidecarFetch) {
       return sidecarFetch(url, options);
     }
+    let resolvedUrl = String(url || '');
+    if (resolvedUrl.startsWith('/')) {
+      const origin = resolveSidecarOrigin();
+      if (origin) {
+        resolvedUrl = `${origin}${resolvedUrl}`;
+      } else {
+        const proto = String(global.location?.protocol || '').toLowerCase();
+        if (proto !== 'http:' && proto !== 'https:') {
+          return Promise.reject(
+            new Error('MCP 桥接未就绪（旧版 MCP 服务进程尚未重载，请在 MCP Servers 设置中刷新 codex-deck_deck 或重启 Antigravity）')
+          );
+        }
+      }
+    }
     const headers = new Headers(options.headers || {});
     const token = resolveSidecarToken();
     if (token && !headers.has('x-sidecar-token')) {
       headers.set('x-sidecar-token', token);
     }
-    return fetch(url, { ...options, headers });
+    return fetch(resolvedUrl, { ...options, headers });
   }
 
   class ApiError extends Error {
