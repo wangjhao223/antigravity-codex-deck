@@ -446,6 +446,7 @@
                 <span class="diff-count-del">-${Number(deletions)}</span>
               </span>
               <span class="diff-tools-lines">${lineCount} 行</span>
+              <button type="button" class="diff-tool-btn diff-preview-btn" data-action="open-file-preview" data-file-path="${escapeHtml(file.path)}" title="只读预览完整源码">预览</button>
             </div>
           </div>
           ${bodyHtml}

@@ -1285,7 +1285,7 @@ function renderFileChipHtml(labelText, parsedTarget) {
     : '';
 
   return (
-    `<button type="button" class="md-file-chip" data-copy-path="${escapeHtml(copyTarget)}" title="点击复制路径: ${escapeHtml(copyTarget)}">`
+    `<button type="button" class="md-file-chip" data-open-file="${escapeHtml(copyTarget)}" data-copy-path="${escapeHtml(copyTarget)}" title="点击打开或预览源码: ${escapeHtml(copyTarget)}（右键/Shift+点击复制路径）">`
     + iconHtml
     + `<span class="md-file-name">${escapeHtml(displayName)}</span>`
     + lineHtml
@@ -1775,10 +1775,16 @@ function renderMarkdown(input) {
   return out.join('\n').replace(CODE_BLOCK_TOKEN_RE, (_m, idx) => codeBlocks[Number(idx)] ?? '');
 }
 
+function highlightCodeLines(code, lang) {
+  const highlighted = highlightCode(code, lang);
+  return String(highlighted ?? '').split('\n');
+}
+
 global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   escapeHtml,
   sanitizeHttpUrl,
   highlightCode,
+  highlightCodeLines,
   renderMarkdown,
 });
 })(typeof window !== 'undefined' ? window : globalThis);

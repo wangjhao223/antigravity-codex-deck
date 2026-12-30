@@ -84,7 +84,21 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
   const pendingApprovals = new Map();
   const sideChats = new Map(); // threadKey -> { threadId: threadKey, activeSideChatId: string, seq: number, sessions: Map<string, SideChatSession> }
   const threadGoals = new Map(); // threadId -> ThreadGoal | null
+  const threadQueues = new Map(); // threadId -> QueuedTurnItem[]
   let shutdownPromise = null;
+
+  function cloneQueueItem(item) {
+    return {
+      ...item,
+      attachments: Array.isArray(item.attachments) ? item.attachments.map((a) => ({ ...a })) : [],
+    };
+  }
+
+  function listQueue(threadId) {
+    const items = threadQueues.get(threadId);
+    if (!items || items.length === 0) return [];
+    return items.map(cloneQueueItem);
+  }
 
   function findLocalThreadIdByProviderId(providerThreadId) {
     if (!providerThreadId) return null;
@@ -222,6 +236,40 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     if (updatedThread) {
       bus.broadcast('thread_updated', { thread: updatedThread });
+    }
+
+    if (finalStatus === 'completed') {
+      const q = threadQueues.get(threadId);
+      if (q && q.length > 0) {
+        queueMicrotask(() => {
+          const currentQueue = threadQueues.get(threadId);
+          if (!currentQueue || currentQueue.length === 0) return;
+          if (activeTurns.has(threadId)) return;
+          const latestThread = store.getThread(threadId);
+          if (
+            !latestThread ||
+            latestThread.status === 'running' ||
+            latestThread.status === 'waiting_approval'
+          ) {
+            return;
+          }
+          const nextItem = currentQueue.shift();
+          if (currentQueue.length === 0) {
+            threadQueues.delete(threadId);
+          }
+          bus.broadcast('thread_queue_updated', { threadId, queue: listQueue(threadId) });
+          startTurn(threadId, {
+            prompt: nextItem.prompt,
+            attachments: nextItem.attachments,
+            model: nextItem.model,
+            reasoningEffort: nextItem.reasoningEffort,
+            serviceTier: nextItem.serviceTier,
+            approvalsReviewer: nextItem.approvalsReviewer,
+          }).catch(() => {
+            // Errors are surfaced via startTurn/finalizeTurn events.
+          });
+        });
+      }
     }
   }
 
@@ -579,7 +627,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       (a) => a.threadId === id
     );
     const goal = threadGoals.has(id) ? threadGoals.get(id) : (thread.goal ?? null);
-    return { thread, turns, pendingApprovals: threadApprovals, goal };
+    return { thread, turns, pendingApprovals: threadApprovals, goal, queue: listQueue(id) };
   }
 
   function updateThread(id, patch = {}) {
@@ -679,6 +727,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     await cleanupThreadSideChats(id);
     threadGoals.delete(id);
+    threadQueues.delete(id);
     store.deleteThread(id);
     bus.broadcast('thread_deleted', { threadId: id });
     return { ok: true };
@@ -686,7 +735,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
   async function startTurn(
     threadId,
-    { prompt, skills, attachments, reviewTarget, serviceTier, approvalsReviewer } = {}
+    { prompt, skills, attachments, reviewTarget, model, reasoningEffort, serviceTier, approvalsReviewer } = {}
   ) {
     const thread = store.getThread(threadId);
     if (!thread) {
@@ -721,6 +770,10 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     const nextThread = {
       ...thread,
+      ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
+      ...(typeof reasoningEffort === 'string' && reasoningEffort.trim()
+        ? { reasoningEffort: reasoningEffort.trim() }
+        : {}),
       ...(serviceTier !== undefined ? { serviceTier: normalizeOptionalServiceTier(serviceTier) } : {}),
       ...(approvalsReviewer !== undefined
         ? { approvalsReviewer: normalizeOptionalApprovalsReviewer(approvalsReviewer) }
@@ -999,6 +1052,147 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     );
     bus.broadcast('turn_event', { threadId, turnId: active.turnId, event });
     return { ok: true };
+  }
+
+  function getThreadQueue(threadId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    return { threadId, queue: listQueue(threadId) };
+  }
+
+  async function enqueueTurn(threadId, payload = {}) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+
+    const promptStr = String(payload?.prompt || '').trim();
+    const rawAttachments = Array.isArray(payload?.attachments) ? payload.attachments : [];
+    if (!promptStr && rawAttachments.length === 0) {
+      throw httpError(400, 'prompt or attachments is required', 'EMPTY_PROMPT');
+    }
+
+    const item = {
+      id: randomUUID(),
+      prompt: promptStr,
+      attachments: rawAttachments.map((a) => (a && typeof a === 'object' ? { ...a } : a)),
+      model: payload?.model || undefined,
+      reasoningEffort: payload?.reasoningEffort ?? undefined,
+      serviceTier: payload?.serviceTier ?? undefined,
+      approvalsReviewer: payload?.approvalsReviewer ?? undefined,
+      createdAt: Date.now(),
+    };
+
+    const existingQueue = threadQueues.get(threadId) || [];
+    const isRunning =
+      activeTurns.has(threadId) ||
+      thread.status === 'running' ||
+      thread.status === 'waiting_approval';
+
+    if (!isRunning && existingQueue.length === 0) {
+      await startTurn(threadId, {
+        prompt: item.prompt,
+        attachments: item.attachments,
+        model: item.model,
+        reasoningEffort: item.reasoningEffort,
+        serviceTier: item.serviceTier,
+        approvalsReviewer: item.approvalsReviewer,
+      });
+      return {
+        threadId,
+        item: cloneQueueItem(item),
+        queue: [],
+        startedImmediately: true,
+      };
+    }
+
+    existingQueue.push(item);
+    threadQueues.set(threadId, existingQueue);
+    const queue = listQueue(threadId);
+    bus.broadcast('thread_queue_updated', { threadId, queue });
+    return {
+      threadId,
+      item: cloneQueueItem(item),
+      queue,
+    };
+  }
+
+  function removeQueuedTurn(threadId, itemId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    const items = threadQueues.get(threadId);
+    if (!items || items.length === 0) {
+      return { threadId, removed: false, queue: [] };
+    }
+    const idx = items.findIndex((entry) => entry.id === itemId);
+    if (idx === -1) {
+      return { threadId, removed: false, queue: listQueue(threadId) };
+    }
+    items.splice(idx, 1);
+    if (items.length === 0) {
+      threadQueues.delete(threadId);
+    }
+    const queue = listQueue(threadId);
+    bus.broadcast('thread_queue_updated', { threadId, queue });
+    return { threadId, removed: true, queue };
+  }
+
+  async function steerQueuedTurn(threadId, itemId) {
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
+    }
+    const items = threadQueues.get(threadId);
+    const idx = items ? items.findIndex((entry) => entry.id === itemId) : -1;
+    if (idx === -1) {
+      throw httpError(404, 'Queued turn item not found', 'QUEUE_ITEM_NOT_FOUND');
+    }
+
+    const item = items[idx];
+    const isRunning =
+      activeTurns.has(threadId) ||
+      thread.status === 'running' ||
+      thread.status === 'waiting_approval';
+
+    if (isRunning && !item.prompt) {
+      throw httpError(400, 'Cannot steer an empty prompt item', 'EMPTY_STEER_TEXT');
+    }
+
+    items.splice(idx, 1);
+    if (items.length === 0) {
+      threadQueues.delete(threadId);
+    }
+    const queue = listQueue(threadId);
+    bus.broadcast('thread_queue_updated', { threadId, queue });
+
+    if (isRunning) {
+      await steerTurn(threadId, { text: item.prompt });
+      return {
+        threadId,
+        item: cloneQueueItem(item),
+        queue,
+        steered: true,
+      };
+    }
+
+    await startTurn(threadId, {
+      prompt: item.prompt,
+      attachments: item.attachments,
+      model: item.model,
+      reasoningEffort: item.reasoningEffort,
+      serviceTier: item.serviceTier,
+      approvalsReviewer: item.approvalsReviewer,
+    });
+    return {
+      threadId,
+      item: cloneQueueItem(item),
+      queue,
+      started: true,
+    };
   }
 
   async function abortTurn(threadId) {
@@ -2045,6 +2239,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     revertThread,
     forkThread,
     startReview,
+    getProject: (id) => store.getProject(id) || null,
     addProject,
     removeProject,
     createThread,
@@ -2053,6 +2248,10 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     deleteThread,
     startTurn,
     steerTurn,
+    getThreadQueue,
+    enqueueTurn,
+    removeQueuedTurn,
+    steerQueuedTurn,
     abortTurn,
     resolveApproval,
     getThreadDiff,

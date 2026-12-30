@@ -8,6 +8,34 @@ const COMPOSER_PREFS_STORAGE_KEY = 'codex_deck_composer_prefs';
 const DIFF_VIEW_MODE_STORAGE_KEY = 'codex_deck_diff_view_mode';
 const DIFF_WRAP_STORAGE_KEY = 'codex_deck_diff_wrap';
 const DIFF_TREE_STORAGE_KEY = 'codex_deck_diff_tree';
+const NOTIFY_SOUND_STORAGE_KEY = 'codex_deck_notify_sound';
+
+function loadNotifySound() {
+  try {
+    return global.localStorage?.getItem(NOTIFY_SOUND_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function saveNotifySound(enabled) {
+  try {
+    global.localStorage?.setItem(NOTIFY_SOUND_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+function createEmptyFilePreview() {
+  return {
+    loading: false,
+    error: null,
+    data: null,
+    requestedPath: '',
+    line: null,
+    endLine: null,
+  };
+}
 
 function loadDiffViewMode() {
   try {
@@ -122,6 +150,10 @@ function createAppStore() {
     activeThreadId: null, // null => new thread draft mode
     turnsByThread: new Map(),
     loadedThreads: new Set(),
+    queues: {}, // { [threadId]: QueueItem[] }
+    unreadDoneThreads: {}, // { [threadId]: 'completed' | 'failed' }
+    notifySound: loadNotifySound(),
+    filePreview: createEmptyFilePreview(),
     composerAttachments: [], // Array<{ path, name, isImage, size }>
     sideChatsByThread: new Map(), // key (threadId | '__draft__') -> SideChatGroup { threadId, activeSideChatId, sessions: SideChatSession[] }
 
@@ -140,7 +172,7 @@ function createAppStore() {
     diffDrawerOpen: false,
     rightPanelOpen: false,
     rightPanelUserToggled: false,
-    rightPanelTab: 'side', // 'side' | 'diff' | 'subagent'
+    rightPanelTab: 'side', // 'side' | 'diff' | 'preview' | 'subagent'
     openDropdown: null, // 'project' | 'model' | 'effort' | 'permission' | null
     showArchived: false,
 
@@ -309,6 +341,9 @@ function createAppStore() {
 
       state.turnsByThread.set(detail.thread.id, reconciled);
       state.loadedThreads.add(detail.thread.id);
+      if (Array.isArray(detail.queue)) {
+        state.queues = { ...state.queues, [detail.thread.id]: [...detail.queue] };
+      }
 
       // Reconcile pending approvals for this thread from authoritative detail
       const otherApprovals = state.pendingApprovals.filter((a) => a.threadId !== detail.thread.id);
@@ -320,6 +355,41 @@ function createAppStore() {
 
     applyCliSettings(cliSettings) {
       state.cliSettings = normalizeCliSettings(cliSettings);
+      emit();
+    },
+
+    setThreadQueue(threadId, queue) {
+      if (!threadId) return;
+      state.queues = {
+        ...state.queues,
+        [threadId]: Array.isArray(queue) ? [...queue] : [],
+      };
+      emit();
+    },
+
+    markThreadUnreadDone(threadId, status = 'completed') {
+      if (!threadId) return;
+      const nextStatus = status === 'failed' ? 'failed' : 'completed';
+      if (state.unreadDoneThreads[threadId] === nextStatus) return;
+      state.unreadDoneThreads = {
+        ...state.unreadDoneThreads,
+        [threadId]: nextStatus,
+      };
+      emit();
+    },
+
+    clearThreadUnreadDone(threadId) {
+      if (!threadId || !Object.prototype.hasOwnProperty.call(state.unreadDoneThreads, threadId)) return;
+      const next = { ...state.unreadDoneThreads };
+      delete next[threadId];
+      state.unreadDoneThreads = next;
+      emit();
+    },
+
+    setNotifySound(enabled) {
+      const next = Boolean(enabled);
+      state.notifySound = next;
+      saveNotifySound(next);
       emit();
     },
 
@@ -495,12 +565,34 @@ function createAppStore() {
           break;
         }
 
+        case 'thread_queue_updated': {
+          const { threadId, queue } = payload || {};
+          if (threadId) {
+            state.queues = {
+              ...state.queues,
+              [threadId]: Array.isArray(queue) ? [...queue] : [],
+            };
+            emit();
+          }
+          break;
+        }
+
         case 'thread_deleted': {
           const { threadId } = payload;
           state.threads = state.threads.filter((t) => t.id !== threadId);
           state.turnsByThread.delete(threadId);
           state.loadedThreads.delete(threadId);
           state.sideChatsByThread.delete(threadId);
+          if (Object.prototype.hasOwnProperty.call(state.queues, threadId)) {
+            const nextQueues = { ...state.queues };
+            delete nextQueues[threadId];
+            state.queues = nextQueues;
+          }
+          if (Object.prototype.hasOwnProperty.call(state.unreadDoneThreads, threadId)) {
+            const nextUnread = { ...state.unreadDoneThreads };
+            delete nextUnread[threadId];
+            state.unreadDoneThreads = nextUnread;
+          }
           state.pendingApprovals = state.pendingApprovals.filter((a) => a.threadId !== threadId);
           if (state.activeThreadId === threadId) {
             const nextThread = state.threads.find((t) => t.projectId === state.activeProjectId && !t.archived)
@@ -1549,6 +1641,7 @@ global.CodexDeck = Object.assign(global.CodexDeck || {}, {
   getGoalStatusMeta,
   createAppStore,
   createEmptyDiffState,
+  createEmptyFilePreview,
   getActiveProject,
   getActiveThread,
   getActiveTurns,

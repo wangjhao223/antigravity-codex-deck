@@ -7,6 +7,7 @@
     connectEventStream,
     escapeHtml,
     sanitizeHttpUrl,
+    highlightCodeLines,
     renderMarkdown,
     renderDiffDrawerHtml,
     renderUnifiedDiffHtml,
@@ -14,6 +15,7 @@
     canUseWorktree,
     createAppStore,
     createEmptyDiffState,
+    createEmptyFilePreview,
     formatEffortLabel,
     getGoalStatusMeta,
     getActivePendingApprovals,
@@ -911,6 +913,7 @@ const lastSig = {
   composerContext: '',
   controls: '',
   actions: '',
+  queueTray: '',
   diff: '',
   modal: '',
 };
@@ -1781,6 +1784,8 @@ const ICONS = {
   play: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path class="ui-fill" d="M5.5 3.75L12 8l-6.5 4.25z"/></svg>',
   more: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle class="ui-fill" cx="3.5" cy="8" r="1.2"/><circle class="ui-fill" cx="8" cy="8" r="1.2"/><circle class="ui-fill" cx="12.5" cy="8" r="1.2"/></svg>',
   bolt: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.1 1.75L3.6 8.65h4.05L6.9 14.25l5.5-6.9H8.35z"/></svg>',
+  bell: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a3.5 3.5 0 0 0-3.5 3.5v2.2c0 .6-.2 1.18-.58 1.65L3 10.5h10l-.92-1.15a2.65 2.65 0 0 1-.58-1.65V5.5A3.5 3.5 0 0 0 8 2z"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
+  bellOff: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11"/><path d="M6.2 3.1A3.5 3.5 0 0 1 11.5 5.5v2.2c0 .38.08.75.24 1.09"/><path d="M4.5 5.8v1.9c0 .6-.2 1.18-.58 1.65L3 10.5h6.7"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
 };
 
 function mountShell() {
@@ -1810,6 +1815,7 @@ function mountShell() {
               <div id="slash-menu" class="slash-menu hidden" role="listbox" aria-label="斜杠命令"></div>
               <div id="mention-menu" class="slash-menu hidden" role="listbox" aria-label="工作区文件引用"></div>
               <div id="composer-context-strip" class="composer-context-strip"></div>
+              <div id="composer-queue-tray" class="composer-queue-tray hidden"></div>
               <div id="composer-attachments" class="composer-attachments hidden"></div>
               <input id="composer-file-input" type="file" multiple class="hidden">
               <div class="composer-input-wrap">
@@ -1850,6 +1856,7 @@ function mountShell() {
     slashMenu: document.getElementById('slash-menu'),
     mentionMenu: document.getElementById('mention-menu'),
     composerContextStrip: document.getElementById('composer-context-strip'),
+    composerQueueTray: document.getElementById('composer-queue-tray'),
     composerAttachments: document.getElementById('composer-attachments'),
     composerFileInput: document.getElementById('composer-file-input'),
     composerControls: document.getElementById('composer-controls'),
@@ -1905,15 +1912,99 @@ function setupLayoutObserver() {
   }
 }
 
-function showToast(message, type = 'info') {
+let notifyAudioCtx = null;
+
+function playCompletionChime(isError = false) {
+  if (!store.getState().notifySound) return;
+  try {
+    const AudioCtx = global.AudioContext || global.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!notifyAudioCtx || notifyAudioCtx.state === 'closed') {
+      notifyAudioCtx = new AudioCtx();
+    }
+    if (notifyAudioCtx.state === 'suspended') {
+      notifyAudioCtx.resume().catch(() => {});
+    }
+    const ctx = notifyAudioCtx;
+    const now = ctx.currentTime;
+    const notes = isError ? [329.63, 261.63] : [523.25, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.13);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.075, now + idx * 0.13 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.13 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.13);
+      osc.stop(now + idx * 0.13 + 0.26);
+    });
+  } catch {
+    // ignore Web Audio failures in restricted webviews
+  }
+}
+
+function handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus) {
+  if (!payload?.threadId) return;
+  const newStatus = payload.status;
+  if (newStatus !== 'completed' && newStatus !== 'failed') return;
+  const wasActiveTurn = prevTurn
+    ? (prevTurn.status === 'running' || prevTurn.status === 'waiting_approval')
+    : (prevThreadStatus === 'running' || prevThreadStatus === 'waiting_approval');
+  if (!wasActiveTurn) return;
+
   const state = store.getState();
-  state.toast = { message, type };
+  const thread = state.threads.find((t) => t.id === payload.threadId);
+  const title = thread?.title || '对话任务';
+  const startedAt = Number(payload.startedAt || prevTurn?.startedAt || 0);
+  const finishedAt = Number(payload.finishedAt || Date.now());
+  const elapsedMs = startedAt > 0 && finishedAt >= startedAt ? (finishedAt - startedAt) : 0;
+  const isBackground = payload.threadId !== state.activeThreadId;
+  const isLong = elapsedMs >= 15000;
+  const isHidden = typeof document !== 'undefined' && document.hidden;
+  const isError = newStatus === 'failed';
+
+  if (isBackground) {
+    store.markThreadUnreadDone(payload.threadId, newStatus);
+    showToast(
+      `${isError ? '后台任务失败' : '后台任务已完成'}：${title}`,
+      isError ? 'error' : 'success',
+      { jumpThreadId: payload.threadId },
+    );
+    playCompletionChime(isError);
+  } else if (isLong || isHidden) {
+    playCompletionChime(isError);
+  }
+
+  if (isHidden) {
+    try {
+      document.title = `${isError ? '✕ 任务失败' : '✓ 任务完成'} · ${title}`;
+    } catch {}
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(isError ? 'Codex Deck · 任务失败' : 'Codex Deck · 任务完成', {
+          body: title,
+          tag: `codex-deck-turn-${payload.threadId}`,
+        });
+      }
+    } catch {
+      // ignore desktop notification errors
+    }
+  }
+}
+
+function showToast(message, type = 'info', options = null) {
+  const state = store.getState();
+  const jumpThreadId = options && typeof options.jumpThreadId === 'string' ? options.jumpThreadId : '';
+  state.toast = { message, type, jumpThreadId };
   renderToast(state);
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     state.toast = null;
     renderToast(store.getState());
-  }, 2400);
+  }, jumpThreadId ? 4500 : 2400);
 }
 
 async function copyText(text, successMsg = '已复制到剪贴板') {
@@ -2639,6 +2730,9 @@ async function handleToggleCliFeature(name, currentEnabled) {
 async function selectThread(threadId) {
   const state = store.getState();
   state.activeThreadId = threadId;
+  if (threadId) {
+    store.clearThreadUnreadDone(threadId);
+  }
   const thread = state.threads.find((t) => t.id === threadId);
   if (thread) {
     state.activeProjectId = thread.projectId;
@@ -2875,6 +2969,191 @@ async function handleSendComposer(options = {}) {
     }
     showToast(err?.message || '创建对话失败', 'error');
     return false;
+  }
+}
+
+async function handleQueueComposer() {
+  const state = store.getState();
+  const activeThread = getActiveThread(state);
+  const prompt = els.composerInput.value.trim();
+  const attachments = [...(state.composerAttachments || [])];
+  if (!prompt && attachments.length === 0) return false;
+  if (!activeThread) {
+    return handleSendComposer();
+  }
+  if (!state.codex?.available || state.codex?.needsLogin) {
+    showToast('Codex CLI 尚未就绪，请先检查顶部诊断信息', 'error');
+    return false;
+  }
+
+  const payload = {
+    prompt,
+    ...(attachments.length > 0 ? { attachments: serializeAttachmentsForApi(attachments) } : {}),
+    ...(activeThread.model ? { model: activeThread.model } : {}),
+    ...(activeThread.reasoningEffort ? { reasoningEffort: activeThread.reasoningEffort } : {}),
+    ...(activeThread.serviceTier ? { serviceTier: activeThread.serviceTier } : {}),
+    ...(activeThread.approvalsReviewer ? { approvalsReviewer: activeThread.approvalsReviewer } : {}),
+  };
+
+  try {
+    els.composerInput.value = '';
+    state.composerAttachments = [];
+    renderComposerAttachments(state);
+    autoResizeTextarea();
+    const res = await api.enqueueTurn(activeThread.id, payload);
+    revokeAllAttachmentPreviews(attachments);
+    if (Array.isArray(res?.queue)) {
+      store.setThreadQueue(activeThread.id, res.queue);
+    }
+    showToast(res?.startedImmediately ? '已立即开始执行' : '已排入下一轮队列', 'success');
+    return true;
+  } catch (err) {
+    els.composerInput.value = prompt;
+    state.composerAttachments = attachments;
+    renderComposerAttachments(state);
+    autoResizeTextarea();
+    showToast(err?.message || '排队失败', 'error');
+    return false;
+  }
+}
+
+async function handleRemoveQueuedTurn(itemId) {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  if (!thread || !itemId) return;
+  try {
+    const res = await api.removeQueuedTurn(thread.id, itemId);
+    if (Array.isArray(res?.queue)) {
+      store.setThreadQueue(thread.id, res.queue);
+    }
+    showToast('已从队列移除', 'success');
+  } catch (err) {
+    showToast(err?.message || '移除队项失败', 'error');
+  }
+}
+
+async function handleSteerQueuedTurn(itemId) {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  if (!thread || !itemId) return;
+  try {
+    const res = await api.steerQueuedTurn(thread.id, itemId);
+    if (Array.isArray(res?.queue)) {
+      store.setThreadQueue(thread.id, res.queue);
+    }
+    showToast(res?.started ? '已立即启动执行' : '已插话发送该指令', 'success');
+  } catch (err) {
+    showToast(err?.message || '插话发送失败', 'error');
+  }
+}
+
+async function handleEditQueuedTurn(itemId) {
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  if (!thread || !itemId) return;
+  const queue = Array.isArray(state.queues?.[thread.id]) ? state.queues[thread.id] : [];
+  const item = queue.find((q) => q && q.id === itemId);
+  if (!item) return;
+  try {
+    const res = await api.removeQueuedTurn(thread.id, itemId);
+    if (Array.isArray(res?.queue)) {
+      store.setThreadQueue(thread.id, res.queue);
+    }
+    const curVal = els.composerInput.value.trim();
+    const nextPrompt = String(item.prompt || '').trim();
+    els.composerInput.value = curVal && nextPrompt ? `${curVal}\n${nextPrompt}` : (nextPrompt || curVal);
+    els.composerInput.disabled = false;
+    autoResizeTextarea();
+    els.composerInput.focus();
+  } catch (err) {
+    showToast(err?.message || '取回编辑失败', 'error');
+  }
+}
+
+function scrollPreviewTargetLineIntoView() {
+  if (!els?.diffDrawer) return;
+  requestAnimationFrame(() => {
+    const targetRow = els.diffDrawer.querySelector('.fp-row.is-highlighted');
+    if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+}
+
+async function openFileSource(rawPath, { preferBuiltIn = false } = {}) {
+  const cleanPath = String(rawPath || '').trim();
+  if (!cleanPath) return;
+  const state = store.getState();
+  const thread = getActiveThread(state);
+  const project = getActiveProject(state);
+  const cwd = thread?.cwd || project?.rootPath || '';
+  const threadId = thread?.id || '';
+  const canHostOpen = !preferBuiltIn && typeof global.sidecar?.openFile === 'function';
+
+  if (!canHostOpen) {
+    resetSubagentInspector();
+    if (state.rightPanelTab === 'diff' || state.rightPanelTab === 'side') {
+      prevRightPanelTab = state.rightPanelTab;
+    }
+    state.filePreview = {
+      loading: true,
+      error: null,
+      data: null,
+      requestedPath: cleanPath,
+      line: null,
+      endLine: null,
+    };
+    state.rightPanelUserToggled = true;
+    state.rightPanelOpen = true;
+    state.rightPanelTab = 'preview';
+    lastSig.diff = '';
+    store.notify(true);
+  }
+
+  try {
+    const data = await api.readFilePreview({ path: cleanPath, cwd, threadId });
+    if (canHostOpen && data?.path) {
+      try {
+        const hostRes = await global.sidecar.openFile(data.path);
+        if (hostRes && hostRes.opened) {
+          showToast(`已在 Antigravity 打开: ${data.name || cleanPath}`, 'success');
+          return;
+        }
+      } catch {
+        // fallback cleanly to built-in preview
+      }
+    }
+
+    resetSubagentInspector();
+    state.filePreview = {
+      loading: false,
+      error: null,
+      data,
+      requestedPath: cleanPath,
+      line: Number.isInteger(data?.line) && data.line > 0 ? data.line : null,
+      endLine: Number.isInteger(data?.endLine) && data.endLine > 0 ? data.endLine : null,
+    };
+    state.rightPanelUserToggled = true;
+    state.rightPanelOpen = true;
+    state.rightPanelTab = 'preview';
+    lastSig.diff = '';
+    store.notify(true);
+    scrollPreviewTargetLineIntoView();
+  } catch (err) {
+    const msg = err?.message || '读取源码预览失败';
+    if (!canHostOpen) {
+      state.filePreview = {
+        loading: false,
+        error: msg,
+        data: null,
+        requestedPath: cleanPath,
+        line: null,
+        endLine: null,
+      };
+      lastSig.diff = '';
+      store.notify(true);
+    }
+    showToast(msg, 'error');
   }
 }
 
@@ -3280,6 +3559,7 @@ function renderAll(state) {
   renderTurnRail(state);
   renderStickyApprovals(state);
   renderComposerContextStrip(state);
+  renderComposerQueueTray(state);
   renderComposerControls(state);
   renderComposerActions(state);
   renderDiffDrawer(state);
@@ -3362,6 +3642,7 @@ function buildSidebarBodyHtml(state) {
           const isActive = state.activeThreadId === t.id;
           const pendingCount = getPendingCountForThread(state, t.id);
           const dotStatus = pendingCount > 0 ? 'waiting_approval' : (t.status || 'idle');
+          const unreadDone = !isActive && state.unreadDoneThreads ? state.unreadDoneThreads[t.id] : '';
 
           if (state.editingThreadId === t.id) {
             return `
@@ -3390,6 +3671,7 @@ function buildSidebarBodyHtml(state) {
               <div class="thread-main">
                 <div class="thread-title-row">
                   <span class="thread-title">${escapeHtml(t.title || '新对话')}</span>
+                  ${unreadDone ? `<span class="thread-done-dot ${unreadDone === 'failed' ? 'is-fail' : 'is-ok'}" title="${unreadDone === 'failed' ? '后台任务已失败' : '后台任务已完成'}"></span>` : ''}
                   ${pendingCount > 0 ? `<span class="thread-approval-pill">需审批 ${pendingCount}</span>` : ''}
                 </div>
                 <div class="thread-meta-row">
@@ -3530,6 +3812,7 @@ function computeSidebarSig(state) {
     ]),
     activeProjectId: state.activeProjectId,
     activeThreadId: state.activeThreadId,
+    unreadDoneThreads: state.unreadDoneThreads,
     showArchived: state.showArchived,
     editingThreadId: state.editingThreadId,
     hasProjects: state.projects.length > 0,
@@ -4698,7 +4981,7 @@ function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false,
   const attachmentsHtml = turnAttachments.length > 0
     ? `<div class="user-attachments">
         ${turnAttachments.map((att) => `
-          <button type="button" class="user-attachment-pill" data-copy-path="${escapeHtml(att.path)}" title="点击复制路径: ${escapeHtml(att.path)}">
+          <button type="button" class="user-attachment-pill"${att.isImage ? '' : ` data-open-file="${escapeHtml(att.path)}"`} data-copy-path="${escapeHtml(att.path)}" title="${att.isImage ? `点击复制路径: ${escapeHtml(att.path)}` : `点击打开或预览源码: ${escapeHtml(att.path)}（右键/Shift+点击复制路径）`}">
             ${att.isImage ? ICONS.image : ICONS.file}
             <span>${escapeHtml(att.name)}</span>
           </button>
@@ -5523,6 +5806,50 @@ function renderComposerControls(state) {
   `;
 }
 
+function renderComposerQueueTray(state) {
+  if (!els?.composerQueueTray) return;
+  const thread = getActiveThread(state);
+  const queue = thread && Array.isArray(state.queues?.[thread.id]) ? state.queues[thread.id] : [];
+  const sig = JSON.stringify({
+    threadId: thread?.id || '',
+    items: queue.map((q) => [q.id, q.prompt, Array.isArray(q.attachments) ? q.attachments.length : 0]),
+  });
+  if (sig === lastSig.queueTray) return;
+  lastSig.queueTray = sig;
+
+  if (queue.length === 0) {
+    els.composerQueueTray.classList.add('hidden');
+    els.composerQueueTray.innerHTML = '';
+    return;
+  }
+
+  els.composerQueueTray.classList.remove('hidden');
+  els.composerQueueTray.innerHTML = `
+    <div class="queue-tray-head">
+      <span class="queue-tray-title">待执行队列 (${queue.length})</span>
+      <span class="queue-tray-hint">当前轮完成后自动发送</span>
+    </div>
+    <div class="queue-tray-list">
+      ${queue.map((item, idx) => {
+        const preview = String(item.prompt || '').replace(/\s+/g, ' ').trim() || '(仅附件)';
+        const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+        return `
+          <div class="queue-item-row" data-queue-id="${escapeHtml(item.id)}">
+            <span class="queue-item-idx">#${idx + 1}</span>
+            <span class="queue-item-text" title="${escapeHtml(item.prompt || preview)}">${escapeHtml(preview)}</span>
+            ${attCount > 0 ? `<span class="queue-item-att" title="${attCount} 个附件">${attCount} 附件</span>` : ''}
+            <div class="queue-item-actions">
+              <button type="button" class="queue-action-btn" data-action="edit-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="放回输入框编辑">编辑</button>
+              <button type="button" class="queue-action-btn is-accent" data-action="steer-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="立即插话发送">插话</button>
+              <button type="button" class="queue-action-btn is-danger" data-action="remove-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="从队列移除">移除</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
 function renderComposerActions(state) {
   const thread = getActiveThread(state);
   const isRunning = Boolean(thread && (thread.status === 'running' || thread.status === 'waiting_approval'));
@@ -5547,15 +5874,14 @@ function renderComposerActions(state) {
   }
 
   if (isRunning) {
+    els.composerInput.disabled = false;
     els.composerInput.placeholder = supportsSteer
-      ? 'Codex 运行中，输入纠偏指令并按 Enter 插话...'
-      : 'Codex 运行中（兼容模式不支持插话纠偏）...';
-    els.composerInput.disabled = !supportsSteer;
+      ? 'Codex 运行中：Enter 插话纠偏，Alt+Enter 排入下一轮队列...'
+      : 'Codex 运行中：输入后按 Alt+Enter 或点「排队」加入下一轮...';
     els.composerActions.innerHTML = `
       <button type="button" class="btn btn-danger btn-xs composer-stop-btn" data-action="abort-turn" title="中止当前任务">${ICONS.stop}<span>中止</span></button>
-      ${supportsSteer
-        ? `<button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" title="发送纠偏指令">${ICONS.send}<span>插话</span></button>`
-        : '<button type="button" class="btn btn-xs" disabled title="兼容模式不支持运行中纠偏">不可纠偏</button>'}
+      <button type="button" class="btn btn-tinted btn-xs composer-queue-btn" data-action="queue-prompt" title="排入下一轮队列，当前轮完成后自动发送 (Alt+Enter)"><span>排队</span></button>
+      <button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" ${supportsSteer ? '' : 'disabled'} title="${supportsSteer ? '立即发送纠偏指令 (Enter)' : '兼容模式不支持运行中插话'}">${ICONS.send}<span>插话</span></button>
     `;
     return;
   }
@@ -5621,6 +5947,7 @@ function renderGlobalStatusBar(state) {
     showFallbackActions,
     archivedCount,
     isRestarting,
+    notifySound: Boolean(state.notifySound),
   });
 
   if (sig === lastSig.globalStatusBar) return;
@@ -5785,6 +6112,7 @@ function renderGlobalStatusBar(state) {
         </button>
         ${tokenPopoverHtml}
       </div>
+      <button type="button" class="gsb-item gsb-btn gsb-sound-btn${state.notifySound ? '' : ' is-muted'}" data-action="toggle-notify-sound" aria-pressed="${state.notifySound ? 'true' : 'false'}" title="长任务与后台完成提醒：${state.notifySound ? '已开启' : '已静音'}">${state.notifySound ? ICONS.bell : ICONS.bellOff}</button>
       ${fallbackHtml}
     </div>
   `;
@@ -6044,6 +6372,93 @@ function renderSideChatCtxText(activeSideChat, mainThread, state) {
     : `${base} · 不污染主对话`;
 }
 
+function renderFilePreviewHtml(state) {
+  const fp = state.filePreview || createEmptyFilePreview();
+  if (fp.loading) {
+    return `
+      <div class="file-preview-shell">
+        <div class="file-preview-bar">
+          <div class="file-preview-meta">
+            <span class="file-preview-name">正在读取源码...</span>
+            <span class="file-preview-path" title="${escapeHtml(fp.requestedPath || '')}">${escapeHtml(fp.requestedPath || '')}</span>
+          </div>
+          <div class="file-preview-actions">
+            <button type="button" class="diff-tool-btn" data-action="close-file-preview">关闭预览</button>
+          </div>
+        </div>
+        <div class="drawer-empty">正在加载文件内容...</div>
+      </div>
+    `;
+  }
+
+  if (fp.error) {
+    return `
+      <div class="file-preview-shell">
+        <div class="file-preview-bar">
+          <div class="file-preview-meta">
+            <span class="file-preview-name">预览失败</span>
+            <span class="file-preview-path" title="${escapeHtml(fp.requestedPath || '')}">${escapeHtml(fp.requestedPath || '')}</span>
+          </div>
+          <div class="file-preview-actions">
+            <button type="button" class="diff-tool-btn" data-action="close-file-preview">关闭预览</button>
+          </div>
+        </div>
+        <div class="inline-alert inline-alert-error" style="margin:12px">${escapeHtml(fp.error)}</div>
+      </div>
+    `;
+  }
+
+  const data = fp.data;
+  if (!data) {
+    return '<div class="drawer-empty">点击对话中的文件路径或 Diff「预览」按钮以查看只读源码。</div>';
+  }
+
+  const displayName = data.name || (String(data.path || '').split(/[\\/]/).pop()) || '源码';
+  const displayPath = data.relativePath || data.path || fp.requestedPath || '';
+  const lang = data.language || '';
+  const rawContent = String(data.content ?? '');
+  const rawLines = rawContent.split('\n');
+  const hlLines = highlightCodeLines(rawContent, lang);
+  const startLine = Number.isInteger(fp.line) && fp.line > 0
+    ? fp.line
+    : (Number.isInteger(data.line) && data.line > 0 ? data.line : 0);
+  const endLine = Number.isInteger(fp.endLine) && fp.endLine >= startLine
+    ? fp.endLine
+    : (Number.isInteger(data.endLine) && data.endLine >= startLine ? data.endLine : startLine);
+  const canHostOpen = typeof global.sidecar?.openFile === 'function' && Boolean(data.path);
+  const totalLinesLabel = Number(data.totalLines || rawLines.length);
+
+  const rowsHtml = rawLines.map((_raw, idx) => {
+    const lineNo = idx + 1;
+    const isHl = startLine > 0 && lineNo >= startLine && lineNo <= endLine;
+    return `<div class="fp-row${isHl ? ' is-highlighted' : ''}" data-fp-line="${lineNo}"><span class="fp-ln">${lineNo}</span><span class="fp-code">${hlLines[idx] ?? ''}</span></div>`;
+  }).join('');
+
+  return `
+    <div class="file-preview-shell">
+      <div class="file-preview-bar">
+        <div class="file-preview-meta">
+          <div class="file-preview-title-row">
+            <span class="file-preview-name">${escapeHtml(displayName)}</span>
+            ${lang ? `<span class="badge badge-neutral">${escapeHtml(lang)}</span>` : ''}
+            <span class="file-preview-lines">${totalLinesLabel} 行</span>
+            ${startLine > 0 ? `<span class="badge badge-neutral">L${startLine}${endLine > startLine ? `-${endLine}` : ''}</span>` : ''}
+            ${data.truncated ? '<span class="badge badge-warn">已截断</span>' : ''}
+          </div>
+          <div class="file-preview-path" title="${escapeHtml(data.path || displayPath)}">${escapeHtml(displayPath)}</div>
+        </div>
+        <div class="file-preview-actions">
+          ${canHostOpen ? '<button type="button" class="diff-tool-btn" data-action="preview-open-host" title="在 Antigravity 编辑器中打开">在宿主打开</button>' : ''}
+          <button type="button" class="diff-tool-btn" data-action="preview-copy-path" title="复制文件路径">复制路径</button>
+          <button type="button" class="diff-tool-btn" data-action="preview-copy-code" title="复制源码内容">复制源码</button>
+          <button type="button" class="diff-tool-btn" data-action="close-file-preview" title="关闭源码预览">关闭预览</button>
+        </div>
+      </div>
+      <div class="file-preview-code" role="region" aria-label="${escapeHtml(displayName)} 只读源码">${rowsHtml}</div>
+    </div>
+  `;
+}
+
 function renderDiffDrawer(state) {
   const thread = getActiveThread(state);
   const shouldShow = Boolean(state.rightPanelOpen);
@@ -6062,11 +6477,14 @@ function renderDiffDrawer(state) {
     return;
   }
 
+  const hasFilePreview = Boolean(state.filePreview && (state.filePreview.loading || state.filePreview.error || state.filePreview.data));
   const activeTab = state.rightPanelTab === 'diff'
     ? 'diff'
-    : state.rightPanelTab === 'subagent' && subagentInspector.open
-      ? 'subagent'
-      : 'side';
+    : state.rightPanelTab === 'preview' && hasFilePreview
+      ? 'preview'
+      : state.rightPanelTab === 'subagent' && subagentInspector.open
+        ? 'subagent'
+        : 'side';
   const telemetry = getThreadTelemetry(state);
   const sideKey = getSideChatKey(state);
   const sideGroup = getActiveSideChatGroup(state);
@@ -6109,6 +6527,10 @@ function renderDiffDrawer(state) {
     filesChangedCount: telemetry.filesChangedCount,
     subagentInspector: activeTab === 'subagent'
       ? [subagentInspector.open, subagentInspector.agentThreadId, subagentInspector.version, prevRightPanelTab]
+      : null,
+    hasFilePreview,
+    filePreview: activeTab === 'preview'
+      ? [state.filePreview.loading, state.filePreview.error, state.filePreview.requestedPath, state.filePreview.line, state.filePreview.endLine, state.filePreview.data?.path, state.filePreview.data?.totalLines, state.filePreview.data?.truncated]
       : null,
     sideKey,
     sideActiveId: sideChat.id,
@@ -6225,6 +6647,9 @@ function renderDiffDrawer(state) {
         <div class="panel-tabs" role="tablist">
           <button id="right-tab-side-btn" type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideTabCountLabel}</button>
           <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
+          ${hasFilePreview
+            ? `<button type="button" role="tab" aria-selected="${activeTab === 'preview' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'preview' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="preview">源码</button>`
+            : ''}
         </div>
         <div class="diff-drawer-actions">
           <span id="side-chat-reset-slot">${activeTab === 'side' && sideChat.turns.length > 0
@@ -6240,12 +6665,14 @@ function renderDiffDrawer(state) {
 
   els.diffDrawer.innerHTML = `
     ${headerHtml}
-    <div class="diff-drawer-body ${activeTab === 'side' ? 'is-side-chat-body' : ''}">
+    <div class="diff-drawer-body ${activeTab === 'side' ? 'is-side-chat-body' : ''}${activeTab === 'preview' ? ' is-file-preview-body' : ''}">
       ${activeTab === 'diff'
         ? renderDiffDrawerHtml({ thread, diffState: state.diff })
-        : activeTab === 'subagent'
-          ? renderSubagentDetailHtml(state)
-          : sideBodyHtml}
+        : activeTab === 'preview'
+          ? renderFilePreviewHtml(state)
+          : activeTab === 'subagent'
+            ? renderSubagentDetailHtml(state)
+            : sideBodyHtml}
     </div>
   `;
 }
@@ -6817,8 +7244,11 @@ function renderToast(state) {
     return;
   }
   const cls = state.toast.type === 'error' ? ' is-error' : '';
+  const jumpBtn = state.toast.jumpThreadId
+    ? `<button type="button" class="toast-jump-btn" data-action="jump-toast-thread" data-thread-id="${escapeHtml(state.toast.jumpThreadId)}">查看</button>`
+    : '';
   els.toastLayer.classList.remove('hidden');
-  els.toastLayer.innerHTML = `<div class="toast-pill${cls}">${escapeHtml(state.toast.message)}</div>`;
+  els.toastLayer.innerHTML = `<div class="toast-pill${cls}"><span>${escapeHtml(state.toast.message)}</span>${jumpBtn}</div>`;
 }
 
 // =========================================================================
@@ -7133,6 +7563,16 @@ function bindGlobalEvents() {
         return;
       }
     }
+    if (ev.key === 'Enter' && ev.altKey && !ev.isComposing) {
+      const state = store.getState();
+      const activeThread = getActiveThread(state);
+      const pendingQuestion = activeThread ? getActivePendingUserInput(state) : null;
+      if (activeThread && !pendingQuestion && (activeThread.status === 'running' || activeThread.status === 'waiting_approval')) {
+        ev.preventDefault();
+        void handleQueueComposer();
+        return;
+      }
+    }
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
       handleSendComposer();
@@ -7231,7 +7671,22 @@ function bindGlobalEvents() {
       return;
     }
 
-    // Inline file/directory chip copy path
+    // Inline file/directory chip: click to open/preview, Shift+click to copy path
+    const openFileChip = target.closest('[data-open-file]');
+    if (openFileChip) {
+      const openPath = openFileChip.getAttribute('data-open-file') || '';
+      const copyPath = openFileChip.getAttribute('data-copy-path') || openPath;
+      if (ev.shiftKey) {
+        if (copyPath) {
+          await copyText(copyPath, `已复制路径: ${copyPath}`);
+        }
+      } else if (openPath) {
+        void openFileSource(openPath);
+      }
+      return;
+    }
+
+    // Legacy / attachment copy path
     const fileChipBtn = target.closest('[data-copy-path]');
     if (fileChipBtn) {
       const copyPath = fileChipBtn.getAttribute('data-copy-path') || '';
@@ -7415,7 +7870,7 @@ function bindGlobalEvents() {
       }
       case 'set-right-tab': {
         const rawTab = actionEl.getAttribute('data-tab');
-        const tab = rawTab === 'diff' ? 'diff' : 'side';
+        const tab = rawTab === 'diff' ? 'diff' : (rawTab === 'preview' ? 'preview' : 'side');
         resetSubagentInspector();
         state.rightPanelUserToggled = true;
         state.rightPanelOpen = true;
@@ -7425,6 +7880,8 @@ function bindGlobalEvents() {
           refreshThreadDiff(state.activeThreadId);
         } else if (tab === 'side') {
           void loadSideChat(state.activeThreadId);
+        } else if (tab === 'preview') {
+          scrollPreviewTargetLineIntoView();
         }
         break;
       }
@@ -8010,6 +8467,81 @@ function bindGlobalEvents() {
       case 'send-prompt':
         handleSendComposer();
         break;
+      case 'queue-prompt':
+        void handleQueueComposer();
+        break;
+      case 'edit-queued-turn':
+        void handleEditQueuedTurn(actionEl.getAttribute('data-queue-id') || '');
+        break;
+      case 'steer-queued-turn':
+        void handleSteerQueuedTurn(actionEl.getAttribute('data-queue-id') || '');
+        break;
+      case 'remove-queued-turn':
+        void handleRemoveQueuedTurn(actionEl.getAttribute('data-queue-id') || '');
+        break;
+      case 'open-file-preview': {
+        ev.stopPropagation();
+        const filePath = actionEl.getAttribute('data-file-path') || '';
+        if (filePath) {
+          void openFileSource(filePath, { preferBuiltIn: true });
+        }
+        break;
+      }
+      case 'preview-open-host': {
+        const absPath = state.filePreview?.data?.path || '';
+        if (absPath && typeof global.sidecar?.openFile === 'function') {
+          try {
+            const res = await global.sidecar.openFile(absPath);
+            if (res?.opened) {
+              showToast(`已在 Antigravity 打开: ${state.filePreview?.data?.name || absPath}`, 'success');
+            } else {
+              showToast(res?.reason || '宿主未打开该文件', 'error');
+            }
+          } catch (err) {
+            showToast(err?.message || '宿主打开文件失败', 'error');
+          }
+        }
+        break;
+      }
+      case 'preview-copy-path': {
+        const p = state.filePreview?.data?.path || state.filePreview?.requestedPath || '';
+        if (p) await copyText(p, `已复制路径: ${p}`);
+        break;
+      }
+      case 'preview-copy-code': {
+        const code = state.filePreview?.data?.content;
+        if (typeof code === 'string') {
+          await copyText(code, '已复制源码');
+        }
+        break;
+      }
+      case 'close-file-preview':
+        state.filePreview = createEmptyFilePreview();
+        if (state.rightPanelTab === 'preview') {
+          state.rightPanelTab = prevRightPanelTab === 'diff' ? 'diff' : 'side';
+        }
+        lastSig.diff = '';
+        store.notify(true);
+        break;
+      case 'toggle-notify-sound': {
+        const next = !state.notifySound;
+        store.setNotifySound(next);
+        showToast(next ? '已开启完成提醒音' : '已静音完成提醒', 'info');
+        break;
+      }
+      case 'jump-toast-thread': {
+        const targetThreadId = actionEl.getAttribute('data-thread-id') || '';
+        state.toast = null;
+        if (toastTimer) {
+          clearTimeout(toastTimer);
+          toastTimer = null;
+        }
+        renderToast(state);
+        if (targetThreadId) {
+          void selectThread(targetThreadId);
+        }
+        break;
+      }
       case 'abort-turn':
         handleAbortActiveTurn();
         break;
@@ -8303,6 +8835,17 @@ function bindGlobalEvents() {
     }
   });
 
+  // Right-click file chip to copy path cleanly
+  on(rootEl, 'contextmenu', (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    const chip = target?.closest('.md-file-chip[data-copy-path], .user-attachment-pill[data-copy-path]');
+    if (!chip) return;
+    const copyPath = chip.getAttribute('data-copy-path') || '';
+    if (!copyPath) return;
+    ev.preventDefault();
+    void copyText(copyPath, `已复制路径: ${copyPath}`);
+  });
+
   // Close modal when clicking backdrop
   on(els.modalLayer, 'click', (ev) => {
     if (ev.target === els.modalLayer) {
@@ -8335,9 +8878,23 @@ function startSseStream() {
       store.setSseStatus(status);
     },
     onEvent(eventName, payload) {
+      let prevTurn = null;
+      let prevThreadStatus = '';
+      if (eventName === 'turn_updated' && payload?.threadId) {
+        const curState = store.getState();
+        const turns = curState.turnsByThread.get(payload.threadId);
+        if (Array.isArray(turns) && payload.turnId) {
+          const found = turns.find((t) => t.id === payload.turnId);
+          if (found) prevTurn = { status: found.status, startedAt: found.startedAt };
+        }
+        const th = curState.threads.find((t) => t.id === payload.threadId);
+        prevThreadStatus = th?.status || '';
+      }
+
       store.applySseEvent(eventName, payload);
 
       if (eventName === 'turn_updated') {
+        handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus);
         const state = store.getState();
         if (
           payload?.threadId === state.activeThreadId
@@ -8405,6 +8962,9 @@ async function init() {
   // Resync if webview resumes from hidden/suspended state
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      try {
+        document.title = 'Codex Deck';
+      } catch {}
       runBootstrap();
       if (store.getState().sseStatus === 'reconnecting') {
         sseClient?.forceReconnect();

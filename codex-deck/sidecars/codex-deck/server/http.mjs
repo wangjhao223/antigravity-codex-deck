@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { openExternalUrl, validateExternalHttpUrl } from './fs-picker.mjs';
+import { readFilePreview } from './file-preview.mjs';
 
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -380,6 +381,31 @@ const API_ROUTES = [
   },
   {
     method: 'GET',
+    pattern: /^\/api\/files\/read$/,
+    status: 200,
+    handler: ({ url, orchestrator }) => {
+      const filePath = url.searchParams.get('path') || '';
+      let cwd = url.searchParams.get('cwd') || '';
+      let projectRoot = '';
+      const threadId = url.searchParams.get('threadId') || '';
+      if (threadId && typeof orchestrator?.getThreadDetail === 'function') {
+        try {
+          const detail = orchestrator.getThreadDetail(threadId);
+          const thread = detail?.thread || null;
+          if (!cwd && thread?.cwd) cwd = thread.cwd;
+          if (thread?.projectId && typeof orchestrator?.getProject === 'function') {
+            const project = orchestrator.getProject(thread.projectId);
+            if (project?.rootPath) projectRoot = project.rootPath;
+          }
+        } catch (err) {
+          if (!cwd) throw err;
+        }
+      }
+      return readFilePreview({ path: filePath, cwd, projectRoot });
+    },
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/fs\/search$/,
     status: 200,
     handler: ({ url, orchestrator }) => {
@@ -594,6 +620,35 @@ const API_ROUTES = [
       const body = await readJsonBody(req);
       return orchestrator.steerTurn(decodePathParam(match[1]), body);
     },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/threads\/([^/]+)\/queue$/,
+    status: 200,
+    handler: ({ match, orchestrator }) => orchestrator.getThreadQueue(decodePathParam(match[1])),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/queue$/,
+    status: 201,
+    handler: async ({ req, match, orchestrator }) => {
+      const body = await readJsonBody(req);
+      return orchestrator.enqueueTurn(decodePathParam(match[1]), body);
+    },
+  },
+  {
+    method: 'DELETE',
+    pattern: /^\/api\/threads\/([^/]+)\/queue\/([^/]+)$/,
+    status: 200,
+    handler: ({ match, orchestrator }) =>
+      orchestrator.removeQueuedTurn(decodePathParam(match[1]), decodePathParam(match[2])),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/threads\/([^/]+)\/queue\/([^/]+)\/steer$/,
+    status: 200,
+    handler: ({ match, orchestrator }) =>
+      orchestrator.steerQueuedTurn(decodePathParam(match[1]), decodePathParam(match[2])),
   },
   {
     method: 'POST',

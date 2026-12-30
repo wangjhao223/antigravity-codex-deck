@@ -417,6 +417,37 @@
         method: 'POST',
       });
     },
+
+    readFilePreview({ path, cwd = '', threadId = '' } = {}) {
+      const params = new URLSearchParams();
+      if (path) params.set('path', path);
+      if (cwd) params.set('cwd', cwd);
+      if (threadId) params.set('threadId', threadId);
+      return request(`/api/files/read?${params.toString()}`);
+    },
+
+    getThreadQueue(threadId) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/queue`);
+    },
+
+    enqueueTurn(threadId, payload = {}) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/queue`, {
+        method: 'POST',
+        body: payload,
+      });
+    },
+
+    removeQueuedTurn(threadId, itemId) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(itemId)}`, {
+        method: 'DELETE',
+      });
+    },
+
+    steerQueuedTurn(threadId, itemId) {
+      return request(`/api/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(itemId)}/steer`, {
+        method: 'POST',
+      });
+    },
   };
 
   /**

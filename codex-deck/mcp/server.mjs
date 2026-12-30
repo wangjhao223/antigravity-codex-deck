@@ -277,6 +277,26 @@ function buildMcpAppBridgeScript() {
       await bridgeReady;
       return sendRpc('ui/open-link', { url: String(url || '') }, 10000);
     },
+    openFile: async function (filePath) {
+      await bridgeReady;
+      var raw = String(filePath || '').trim();
+      if (!raw) return { opened: false, reason: 'empty' };
+      var uri = /^file:\/\//i.test(raw)
+        ? raw
+        : 'file://' + encodeURI(raw.replace(/\\/g, '/').replace(/^([A-Za-z]:)/, '/$1'));
+      try {
+        var res = await sendRpc('com.google.antigravity/toggle-aux-pane', {
+          tabType: 'fileView',
+          uri: uri,
+        }, 8000);
+        if (res && res.isError) {
+          return { opened: false, reason: 'host_declined' };
+        }
+        return { opened: true, uri: uri };
+      } catch (err) {
+        return { opened: false, reason: (err && err.message) || 'unsupported' };
+      }
+    },
     getHostCapabilities: function () { return hostCapabilities; },
     getWorkspaceUris: async function () { return []; },
     onWorkspaceChange: function () { return function () {}; },
