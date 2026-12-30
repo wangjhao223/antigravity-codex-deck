@@ -1,7 +1,7 @@
 {
   "name": "codex-deck",
   "displayName": "Codex Deck",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Standalone local Codex CLI workspace inside Antigravity with zero main-model usage, persistent threads, approvals, and Git worktree isolation.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
