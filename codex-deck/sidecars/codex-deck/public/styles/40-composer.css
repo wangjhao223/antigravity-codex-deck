@@ -1,0 +1,829 @@
+/*
+ * Codex Deck — 40-composer.css
+ * Floating composer card, slash command menu, pill/popover dropdowns,
+ * file attachments, and queued turn tray.
+ */
+
+/* Antigravity-Style Floating Composer Card */
+
+.composer-panel {
+  flex-shrink: 0;
+  background: transparent;
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  padding: 8px 16px 14px;
+}
+
+.composer-card {
+  position: relative;
+  max-width: var(--col-max);
+  margin: 0 auto;
+  background: var(--card-bg);
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-xl);
+  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  transition: border-color var(--dur-normal) var(--ease-out), box-shadow var(--dur-normal) var(--ease-out);
+}
+
+.composer-context-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -10px -12px 2px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fill) 55%, transparent);
+  border-radius: calc(var(--r-xl) - 1px) calc(var(--r-xl) - 1px) 0 0;
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.composer-context-strip:empty {
+  display: none;
+}
+
+.composer-context-strip .pill-select-trigger,
+.composer-context-strip .pill-toggle-btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.composer-context-strip .popover-menu {
+  top: calc(100% + 6px);
+  bottom: auto;
+  max-height: min(260px, 42vh);
+  z-index: calc(var(--z-popover) + 1);
+}
+
+.composer-ctx-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.composer-ctx-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+  max-width: 240px;
+}
+
+.composer-ctx-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-ctx-chip .ui-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.composer-ctx-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.composer-ctx-meter.is-high {
+  color: var(--warn);
+}
+
+.composer-ctx-meter.is-danger {
+  color: var(--err);
+}
+
+.composer-ctx-track {
+  width: 44px;
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.composer-ctx-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pri);
+  transition: width var(--dur-normal) var(--ease-out);
+}
+
+.composer-ctx-fill.is-high {
+  background: var(--warn);
+}
+
+.composer-ctx-fill.is-danger {
+  background: var(--err);
+}
+
+/* Slash Command Autocomplete Palette */
+
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: min(240px, 28vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  border: 1px solid var(--card-line);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popover-in var(--dur-fast) var(--ease-out);
+}
+
+.slash-group-label {
+  padding: 6px 10px 4px;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.slash-item {
+  width: 100%;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  transition: background-color 0.1s ease;
+}
+
+.slash-item:hover,
+.slash-item.is-highlighted {
+  background: var(--hover);
+}
+
+.slash-item.is-highlighted {
+  background: var(--press);
+}
+
+.slash-item-name {
+  font-family: var(--cd-font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.slash-item-desc {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.info-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.info-modal-row {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.info-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.info-modal-name {
+  font-family: var(--cd-font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.info-modal-desc {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--fg) 26%, var(--card-line));
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.06);
+}
+
+.composer-input-wrap {
+  display: flex;
+  width: 100%;
+}
+
+.composer-textarea {
+  width: 100%;
+  min-height: 40px;
+  max-height: 180px;
+  resize: none;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  padding: 2px 4px;
+  font-size: var(--text-base);
+  line-height: 1.55;
+}
+
+.composer-textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.78;
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+
+.composer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+/* Sleek Antigravity Pill Dropdowns */
+
+.control-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 30px;
+  padding: 0 26px 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background-color: var(--field);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2378828c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5L8 10l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  color: var(--fg);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  max-width: 190px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.control-select:hover {
+  background-color: var(--hover);
+  border-color: var(--line);
+}
+
+.control-select:focus {
+  border-color: color-mix(in srgb, var(--pri) 55%, transparent);
+}
+
+.worktree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  background: var(--field);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.worktree-toggle:hover:not(.is-disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.worktree-toggle input {
+  margin: 0;
+  accent-color: var(--pri);
+}
+
+.worktree-toggle.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-send-circle {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.composer-send-circle .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* Sleek Custom Popover Dropdowns (replaces clunky native <select>) */
+
+.pill-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pill-select-trigger,
+.pill-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  max-width: 196px;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.pill-select-trigger:hover,
+.pill-toggle-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.pill-select-trigger.is-open {
+  background: var(--press);
+  color: var(--fg);
+}
+
+.pill-toggle-btn.is-active {
+  background: color-mix(in srgb, var(--pri) 12%, transparent);
+  color: var(--pri);
+}
+
+.pill-fast-btn.is-active {
+  border-color: color-mix(in srgb, var(--pri) 28%, transparent);
+}
+
+.pill-fast-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pill-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  min-width: 224px;
+  max-width: 310px;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border-radius: var(--r-md);
+  background: var(--card-bg);
+  border: 1px solid var(--card-line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popover-in var(--dur-fast) var(--ease-out);
+}
+
+.popover-menu.is-align-right {
+  left: auto;
+  right: 0;
+}
+
+.popover-menu.is-sectioned {
+  max-height: 380px;
+  min-width: 248px;
+}
+
+.popover-section-label {
+  padding: 6px 10px 3px;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+
+.popover-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
+}
+
+.popover-item-icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.popover-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  transition: background-color 0.1s ease;
+}
+
+.popover-item:hover {
+  background: var(--hover);
+}
+
+.popover-item.is-selected {
+  background: var(--fill);
+}
+
+.popover-item.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.popover-item.is-disabled:hover {
+  background: transparent;
+}
+
+.popover-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.popover-item-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover-item-desc {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover-item-check {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Composer File Attachments */
+
+.composer-card.is-dragover {
+  outline: 1.5px dashed var(--pri);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--pri) 10%, transparent);
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 2px;
+}
+
+.attachment-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--card-line);
+  background: var(--fill);
+  font-size: var(--text-xs);
+  color: var(--fg);
+}
+
+.attachment-chip.is-image {
+  border-color: color-mix(in srgb, var(--pri) 35%, var(--card-line));
+}
+
+.att-thumb-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.att-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  display: block;
+}
+
+.att-preview-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  padding: 4px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  pointer-events: none;
+  z-index: var(--z-popover);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), visibility var(--dur-fast) var(--ease-out);
+}
+
+.att-preview-popover img {
+  display: block;
+  max-width: 240px;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  border-radius: var(--r-xs);
+  object-fit: contain;
+}
+
+.attachment-chip.is-image:hover .att-preview-popover,
+.attachment-chip.is-image:focus-within .att-preview-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.attachment-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.attachment-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.attachment-chip-size {
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  flex-shrink: 0;
+}
+
+.attachment-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 2px;
+  line-height: 1;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.attachment-chip-remove:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.user-attachment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  color: var(--fg);
+  font-size: var(--text-xs);
+  max-width: 100%;
+}
+
+.user-attachment-pill:hover {
+  background: var(--hover);
+}
+
+/* Composer Queue Tray */
+
+.composer-queue-tray {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--pri) 4%, var(--card-bg));
+  padding: 7px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.queue-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.queue-tray-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pri);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-tray-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.queue-tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.queue-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+
+.queue-item-idx {
+  font-family: var(--cd-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.queue-item-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-item-att {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--fill);
+  flex-shrink: 0;
+}
+
+.queue-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.queue-action-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.queue-action-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.queue-action-btn.is-accent {
+  color: var(--pri);
+  border-color: color-mix(in srgb, var(--pri) 28%, transparent);
+}
+
+.queue-action-btn.is-accent:hover {
+  background: color-mix(in srgb, var(--pri) 12%, transparent);
+}
+
+.queue-action-btn.is-danger:hover {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 30%, transparent);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+}

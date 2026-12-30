@@ -1,0 +1,482 @@
+/*
+ * Codex Deck — 60-side-chat.css
+ * Subagent list/detail inspector drawer and Side Chat (/btw) panel.
+ */
+
+.subagent-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-drawer-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.subagent-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  padding: 8px 9px;
+  border-radius: var(--r-md);
+  background: var(--fill);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.subagent-item.is-clickable {
+  cursor: pointer;
+}
+
+.subagent-item.is-clickable:hover {
+  background: var(--hover);
+  border-color: var(--card-line);
+}
+
+.subagent-detail-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.subagent-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.subagent-detail-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.subagent-detail-header {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.subagent-detail-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.subagent-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.subagent-detail-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.subagent-turn-card {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subagent-turn-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.subagent-turn-prompt {
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  background: var(--fill);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-turn-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subagent-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-meta {
+  font-size: var(--text-2xs);
+  font-family: var(--cd-font-mono);
+  color: var(--muted);
+}
+
+.subagent-prompt {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+/* Side Chat Panel (/btw) */
+
+.diff-drawer-body.is-side-chat-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+}
+
+.side-chat-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-sidebar);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.side-chat-tabs-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.side-chat-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.side-chat-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  max-width: 172px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.side-chat-tab:hover {
+  background: var(--hover);
+}
+
+.side-chat-tab.is-active {
+  background: var(--card-bg);
+  border-color: var(--card-line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.side-chat-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.side-chat-tab.is-active .side-chat-tab-btn {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.side-chat-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 124px;
+}
+
+.side-chat-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 3px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-chat-tab-close:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.side-chat-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.side-chat-new-btn:hover {
+  background: var(--hover);
+}
+
+.side-chat-new-btn .ui-icon {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.side-chat-banner {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card-bg);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.side-chat-ctx-pill {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.side-chat-empty {
+  margin: auto 4px;
+  padding: 16px;
+  border-radius: var(--r-lg);
+  border: 1px dashed var(--card-line);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.side-chat-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.side-chat-empty-desc {
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.side-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.side-user-msg {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 7px 11px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--fill);
+  border: 1px solid var(--line);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.side-assistant-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.side-chat-md {
+  font-size: var(--text-sm);
+  line-height: 1.65;
+}
+
+.side-chat-composer {
+  position: relative;
+  overflow: visible;
+  z-index: var(--z-sticky);
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.side-chat-textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 140px;
+  resize: none;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--fg);
+  padding: 8px 10px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  outline: none;
+}
+
+.side-chat-textarea:focus {
+  border-color: var(--pri);
+}
+
+.side-chat-composer-bar,
+.side-chat-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.side-chat-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.side-chat-controls .pill-select-wrap {
+  position: static;
+}
+
+.side-chat-controls .pill-select-trigger {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 152px;
+  border-color: var(--line);
+  background: var(--bg);
+}
+
+.side-chat-controls .pill-select-trigger:hover {
+  background: var(--hover);
+}
+
+.side-chat-controls .popover-menu {
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  min-width: 0;
+  max-width: none;
+  width: auto;
+  max-height: 260px;
+  z-index: var(--z-popover);
+}
+
+.side-chat-action-btn {
+  flex-shrink: 0;
+}

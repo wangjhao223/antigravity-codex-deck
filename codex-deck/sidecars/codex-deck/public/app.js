@@ -7,17 +7,10 @@
     connectEventStream,
     escapeHtml,
     sanitizeHttpUrl,
-    highlightCodeLines,
-    renderMarkdown,
     renderDiffDrawerHtml,
-    renderUnifiedDiffHtml,
-    PERMISSION_MODES,
     canUseWorktree,
     createAppStore,
     createEmptyDiffState,
-    createEmptyFilePreview,
-    formatEffortLabel,
-    getGoalStatusMeta,
     getActivePendingApprovals,
     getActiveProject,
     getActiveThread,
@@ -27,19 +20,59 @@
     getActiveSideChatGroup,
     getActiveSideChat,
     hasAnyRunningSideChat,
-    computeCacheHitRate,
-    formatCacheHitRate,
     getThreadTelemetry,
-    getEffectiveDefaultModelSlug,
     getReasoningEffortOptionsForModel,
     getSupportedEffortsForModel,
-    getEffectiveDefaultReasoningEffort,
-    getServiceTiersForModel,
     getEffectiveDefaultServiceTier,
-    getEffectiveDefaultApprovalsReviewer,
-    getPermissionProfileStatus,
-    groupTurnEvents,
-    collapseTurnBlocks,
+    // views/ui-helpers.js
+    ICONS,
+    getSafePreviewUrl,
+    flashCopyFeedback,
+    playCompletionChime,
+    renderApprovalCardHtml,
+    renderFilePreviewHtml,
+    // views/chat-view.js
+    extractTurnReplyText,
+    getTurnRailPreview,
+    renderTurnRailHtml,
+    renderOnboardHtml,
+    renderDraftHeroHtml,
+    renderTurnInnerHtml,
+    // views/sidebar-view.js
+    buildSidebarChromeHtml,
+    buildSidebarBodyHtml,
+    renderSidebarFooterHtml,
+    renderTopbarHtml,
+    renderGlobalStatusBarHtml,
+    // views/composer-view.js
+    renderSlashMenuHtml,
+    renderMentionMenuHtml,
+    renderComposerAttachmentsHtml,
+    renderComposerContextStripHtml,
+    renderComposerControlsHtml,
+    renderComposerQueueTrayHtml,
+    renderComposerActionsHtml,
+    // views/drawer-view.js
+    renderSideChatMessagesHtml,
+    renderSubagentInspectorHtml,
+    renderSideChatTabsHtml,
+    renderSideChatControlsHtml,
+    renderSideChatCtxText,
+    renderSideChatShellHtml,
+    renderRightDrawerHeaderHtml,
+    // views/modals-view.js
+    renderCliFeatureRowsHtml,
+    renderGoalBannerHtml,
+    renderDiagnosticBannerHtml,
+    renderAddProjectModalHtml,
+    renderDeleteThreadModalHtml,
+    renderRestartConfirmModalHtml,
+    renderRevertTurnModalHtml,
+    renderGoalModalHtml,
+    renderCliSettingsModalHtml,
+    renderPatchModalHtml,
+    renderArchiveModalHtml,
+    renderInfoModalHtml,
   } = global.CodexDeck;
 
 const store = createAppStore();
@@ -263,41 +296,13 @@ function closeSlashMenu() {
 
 function renderSlashMenu() {
   if (!els?.slashMenu) return;
-  if (!slashMenu.open || slashMenu.items.length === 0) {
+  const html = renderSlashMenuHtml(slashMenu);
+  if (!html) {
     els.slashMenu.classList.add('hidden');
     els.slashMenu.innerHTML = '';
     return;
   }
-
-  const groups = new Map();
-  slashMenu.items.forEach((item, idx) => {
-    const g = item.group || '命令';
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push({ item, idx });
-  });
-
-  const sections = [];
-  for (const [groupName, list] of groups.entries()) {
-    sections.push(`<div class="slash-group-label">${escapeHtml(groupName)}</div>`);
-    for (const { item, idx } of list) {
-      const highlighted = idx === slashMenu.selectedIndex;
-      sections.push(`
-        <button
-          type="button"
-          role="option"
-          aria-selected="${highlighted ? 'true' : 'false'}"
-          class="slash-item ${highlighted ? 'is-highlighted' : ''}"
-          data-action="pick-slash-item"
-          data-slash-index="${idx}"
-        >
-          <span class="slash-item-name">${escapeHtml(item.usage || `/${item.name}`)}</span>
-          <span class="slash-item-desc">${escapeHtml(item.desc || '')}</span>
-        </button>
-      `);
-    }
-  }
-
-  els.slashMenu.innerHTML = sections.join('');
+  els.slashMenu.innerHTML = html;
   els.slashMenu.classList.remove('hidden');
   const activeEl = els.slashMenu.querySelector('.slash-item.is-highlighted');
   activeEl?.scrollIntoView({ block: 'nearest' });
@@ -1218,22 +1223,6 @@ function saveCurrentSideChatInputDraft() {
   }
 }
 
-function formatFileSize(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getSafePreviewUrl(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (!s) return '';
-  if (s.startsWith('blob:') || /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(s)) return s;
-  if (/^\/api\//.test(s) && !s.startsWith('//')) return s;
-  return '';
-}
-
 function revokeAttachmentPreview(att) {
   const url = att?.previewUrl;
   if (typeof url === 'string' && url.startsWith('blob:')) {
@@ -1309,27 +1298,14 @@ function removeComposerAttachment(path) {
 
 function renderComposerAttachments(state) {
   if (!els?.composerAttachments) return;
-  const list = state.composerAttachments || [];
-  if (list.length === 0) {
+  const html = renderComposerAttachmentsHtml(state);
+  if (!html) {
     els.composerAttachments.classList.add('hidden');
     els.composerAttachments.innerHTML = '';
     return;
   }
   els.composerAttachments.classList.remove('hidden');
-  els.composerAttachments.innerHTML = list.map((att) => {
-    const safePreview = att.isImage ? getSafePreviewUrl(att.previewUrl) : '';
-    const mediaHtml = safePreview
-      ? `<span class="att-thumb-wrap"><img class="att-thumb" src="${escapeHtml(safePreview)}" alt=""><span class="att-preview-popover" aria-hidden="true"><img src="${escapeHtml(safePreview)}" alt=""></span></span>`
-      : `<span class="attachment-chip-icon">${att.isImage ? ICONS.image : ICONS.file}</span>`;
-    return `
-      <span class="attachment-chip ${att.isImage ? 'is-image' : ''}" title="${escapeHtml(att.path)}">
-        ${mediaHtml}
-        <span class="attachment-chip-name">${escapeHtml(att.name)}</span>
-        ${att.size ? `<span class="attachment-chip-size">${escapeHtml(formatFileSize(att.size))}</span>` : ''}
-        <button type="button" class="attachment-chip-remove" data-action="remove-attachment" data-path="${escapeHtml(att.path)}" title="移除附件" aria-label="移除附件">×</button>
-      </span>
-    `;
-  }).join('');
+  els.composerAttachments.innerHTML = html;
 }
 
 async function handlePickAttachments() {
@@ -1424,30 +1400,14 @@ function closeMentionMenu() {
 
 function renderMentionMenu() {
   if (!els?.mentionMenu) return;
-  if (!mentionMenu.open || mentionMenu.items.length === 0) {
+  const html = renderMentionMenuHtml(mentionMenu);
+  if (!html) {
     els.mentionMenu.classList.add('hidden');
     els.mentionMenu.innerHTML = '';
     return;
   }
   els.mentionMenu.classList.remove('hidden');
-  els.mentionMenu.innerHTML = `
-    <div class="slash-group-label">工作区文件引用（@）</div>
-    ${mentionMenu.items.map((item, idx) => `
-      <button
-        type="button"
-        role="option"
-        aria-selected="${idx === mentionMenu.selectedIndex ? 'true' : 'false'}"
-        class="slash-item ${idx === mentionMenu.selectedIndex ? 'is-selected' : ''}"
-        data-action="pick-mention-item"
-        data-mention-index="${idx}"
-      >
-        <div class="slash-item-main">
-          <span class="slash-item-name">${escapeHtml(item.name)}</span>
-          <span class="slash-item-desc">${escapeHtml(item.relPath || item.path)}</span>
-        </div>
-      </button>
-    `).join('')}
-  `;
+  els.mentionMenu.innerHTML = html;
 }
 
 function applyMentionSelection(item) {
@@ -1737,57 +1697,6 @@ function getOrCreateInputDraft(approvalId) {
   return draft;
 }
 
-function formatSingleLineSummary(text, maxLen = 180) {
-  const collapsed = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!collapsed) return '';
-  if (collapsed.length <= maxLen) return collapsed;
-  return `${collapsed.slice(0, maxLen - 1)}…`;
-}
-
-function safeExternalUrl(url) {
-  const raw = String(url || '').trim();
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return '';
-}
-
-const ICONS = {
-  brand: '<svg class="ui-icon ui-icon-brand" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M8 9.5l3 2.5-3 2.5"/><path d="M13 14.5h3.5"/></svg>',
-  menu: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11"/></svg>',
-  plus: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>',
-  folder: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 4.5a1.25 1.25 0 0 1 1.25-1.25h2.6l1.3 1.5h5.1a1.25 1.25 0 0 1 1.25 1.25v5.5a1.25 1.25 0 0 1-1.25 1.25h-9A1.25 1.25 0 0 1 2.25 11.5z"/></svg>',
-  close: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/></svg>',
-  edit: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.9 2.9l2.2 2.2-7.3 7.3-2.8.6.6-2.8z"/></svg>',
-  archive: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="2.75" rx="0.75"/><path d="M3.25 5.5v6.5a1.25 1.25 0 0 0 1.25 1.25h7a1.25 1.25 0 0 0 1.25-1.25V5.5M6.5 8.25h3"/></svg>',
-  unarchive: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L2.5 8.5l2 2"/><path d="M2.75 8.5h6.5a3 3 0 1 1 0 6H7.5"/></svg>',
-  refresh: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42"/><path d="M13 2.75v2.75h-2.75"/></svg>',
-  send: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.75V3.5"/><path d="M4.25 7.25L8 3.5l3.75 3.75"/></svg>',
-  stop: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect class="ui-fill" x="4.5" y="4.5" width="7" height="7" rx="1.2"/></svg>',
-  spark: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.25l1.35 3.65L13 7.25l-3.65 1.35L8 12.25l-1.35-3.65L3 7.25l3.65-1.35z"/></svg>',
-  diff: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.5v4.5M3 5.75h4.5M3 11.75h4.5M10.75 4.25v7.5M8.75 6.25l2-2 2 2"/></svg>',
-  terminal: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5l3.25 3L3 10.5M7.5 11.5h5.25"/></svg>',
-  copy: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>',
-  search: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="M10.2 10.2l3.05 3.05"/></svg>',
-  chevron: '<svg class="ui-icon ui-icon-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>',
-  chevronDown: '<svg class="ui-icon ui-icon-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>',
-  check: '<svg class="ui-icon ui-icon-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>',
-  panelLeft: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>',
-  panelRight: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>',
-  branch: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="3.75" r="1.5"/><circle cx="5" cy="12.25" r="1.5"/><circle cx="11" cy="6.25" r="1.5"/><path d="M5 5.25v5.5M11 7.75c0 2-1.5 2.75-6 2.75"/></svg>',
-  agents: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4" r="2"/><circle cx="3.75" cy="11.5" r="1.75"/><circle cx="12.25" cy="11.5" r="1.75"/><path d="M6.8 5.6L4.7 9.9M9.2 5.6l2.1 4.3M5.5 11.5h5"/></svg>',
-  paperclip: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.7 5.2L6.8 10.1a2 2 0 1 1-2.8-2.8l5.6-5.6a3.2 3.2 0 1 1 4.5 4.5l-5.8 5.8a4.4 4.4 0 0 1-6.2-6.2l5-5"/></svg>',
-  file: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.25h5l3 3v8.5A1.25 1.25 0 0 1 10.75 15h-6.5A1.25 1.25 0 0 1 3 13.75v-10.25A1.25 1.25 0 0 1 4.25 2.25z"/><path d="M9 2.25v3h3"/></svg>',
-  image: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="10" rx="1.5"/><circle cx="5.75" cy="6.5" r="1"/><path d="M2.5 11l3.2-3 2.3 2 2.2-2.2 3.3 3.2"/></svg>',
-  sideChat: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.75A1.5 1.5 0 0 1 4 2.25h8a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5H7.25L4 13.5v-2.75H4a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
-  target: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.5"/><circle class="ui-fill" cx="8" cy="8" r="0.8"/></svg>',
-  settings: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"/><path d="M8 2.1v1.5M8 12.4v1.5M2.1 8h1.5M12.4 8h1.5M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/></svg>',
-  pause: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.75 4v8M10.25 4v8"/></svg>',
-  play: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path class="ui-fill" d="M5.5 3.75L12 8l-6.5 4.25z"/></svg>',
-  more: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle class="ui-fill" cx="3.5" cy="8" r="1.2"/><circle class="ui-fill" cx="8" cy="8" r="1.2"/><circle class="ui-fill" cx="12.5" cy="8" r="1.2"/></svg>',
-  bolt: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.1 1.75L3.6 8.65h4.05L6.9 14.25l5.5-6.9H8.35z"/></svg>',
-  bell: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a3.5 3.5 0 0 0-3.5 3.5v2.2c0 .6-.2 1.18-.58 1.65L3 10.5h10l-.92-1.15a2.65 2.65 0 0 1-.58-1.65V5.5A3.5 3.5 0 0 0 8 2z"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
-  bellOff: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11"/><path d="M6.2 3.1A3.5 3.5 0 0 1 11.5 5.5v2.2c0 .38.08.75.24 1.09"/><path d="M4.5 5.8v1.9c0 .6-.2 1.18-.58 1.65L3 10.5h6.7"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
-};
-
 function mountShell() {
   rootEl.innerHTML = `
     <div id="sidebar-backdrop" class="drawer-backdrop hidden"></div>
@@ -1912,40 +1821,6 @@ function setupLayoutObserver() {
   }
 }
 
-let notifyAudioCtx = null;
-
-function playCompletionChime(isError = false) {
-  if (!store.getState().notifySound) return;
-  try {
-    const AudioCtx = global.AudioContext || global.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!notifyAudioCtx || notifyAudioCtx.state === 'closed') {
-      notifyAudioCtx = new AudioCtx();
-    }
-    if (notifyAudioCtx.state === 'suspended') {
-      notifyAudioCtx.resume().catch(() => {});
-    }
-    const ctx = notifyAudioCtx;
-    const now = ctx.currentTime;
-    const notes = isError ? [329.63, 261.63] : [523.25, 659.25];
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.13);
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.13);
-      gain.gain.exponentialRampToValueAtTime(0.075, now + idx * 0.13 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.13 + 0.24);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.13);
-      osc.stop(now + idx * 0.13 + 0.26);
-    });
-  } catch {
-    // ignore Web Audio failures in restricted webviews
-  }
-}
-
 function handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus) {
   if (!payload?.threadId) return;
   const newStatus = payload.status;
@@ -1973,9 +1848,9 @@ function handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus) {
       isError ? 'error' : 'success',
       { jumpThreadId: payload.threadId },
     );
-    playCompletionChime(isError);
+    playCompletionChime(isError, state.notifySound);
   } else if (isLong || isHidden) {
-    playCompletionChime(isError);
+    playCompletionChime(isError, state.notifySound);
   }
 
   if (isHidden) {
@@ -2032,41 +1907,6 @@ async function copyText(text, successMsg = '已复制到剪贴板') {
   }
 }
 
-function flashCopyFeedback(btn) {
-  if (!(btn instanceof Element)) return;
-  if (btn._copyTimer) {
-    clearTimeout(btn._copyTimer);
-    btn._copyTimer = null;
-  }
-  if (!Object.prototype.hasOwnProperty.call(btn.dataset, 'copyOrigHtml')) {
-    btn.dataset.copyOrigHtml = btn.innerHTML;
-  }
-  const origHtml = btn.dataset.copyOrigHtml;
-  btn.classList.add('is-copied');
-
-  const iconEl = btn.querySelector('svg.ui-icon');
-  const labelSpan = btn.querySelector('span');
-  if (iconEl) {
-    iconEl.outerHTML = ICONS.check;
-    if (labelSpan && labelSpan.textContent?.trim()) {
-      labelSpan.textContent = '已复制';
-    }
-  } else if (btn.hasAttribute('data-copy-code')) {
-    btn.textContent = '已复制';
-  } else {
-    btn.innerHTML = `${ICONS.check}<span>已复制</span>`;
-  }
-
-  btn._copyTimer = setTimeout(() => {
-    btn.classList.remove('is-copied');
-    if (Object.prototype.hasOwnProperty.call(btn.dataset, 'copyOrigHtml')) {
-      btn.innerHTML = origHtml;
-      delete btn.dataset.copyOrigHtml;
-    }
-    btn._copyTimer = null;
-  }, 1400);
-}
-
 async function handleOpenExternalLink(rawHref) {
   const safeHref = sanitizeHttpUrl(rawHref);
   if (!safeHref) return;
@@ -2117,39 +1957,6 @@ function scrollToBottom(force = false) {
   els.scrollBottomBtn.classList.add('hidden');
 }
 
-function formatTime(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-}
-
-function formatFullDateTime(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const da = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${y}-${mo}-${da} ${hh}:${mm}`;
-}
-
-function formatRelativeTime(ts) {
-  if (!ts) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
-  if (diffSec < 60) return '刚刚';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}小时前`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay}天前`;
-  const d = new Date(ts);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-}
-
 async function executeRevertThread(threadId, { turnId = null, steps = 1, restoreToComposer = false } = {}) {
   try {
     const res = await api.revertThread(threadId, { turnId, steps });
@@ -2198,31 +2005,6 @@ async function executeForkThread(threadId, { turnId = null, title = '' } = {}) {
     showToast(err?.message || '创建分支失败', 'error');
     return false;
   }
-}
-
-function formatCount(n) {
-  const num = Number(n || 0);
-  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
-  return String(num);
-}
-
-function formatDetailJson(detail) {
-  if (detail === undefined || detail === null) return '';
-  if (typeof detail === 'string') return detail;
-  try {
-    return JSON.stringify(detail, null, 2);
-  } catch {
-    return String(detail);
-  }
-}
-
-function getQuickFillExamplePath(state) {
-  const codexHome = state.codex?.codexHome;
-  if (typeof codexHome === 'string' && codexHome.includes('/')) {
-    const base = codexHome.replace(/\/\.codex\/?$/, '');
-    if (base) return base;
-  }
-  return '/home/user/my-project';
 }
 
 // =========================================================================
@@ -2434,8 +2216,9 @@ async function executePluginRestart() {
       for (const item of bundle.scripts) {
         if (!item || typeof item.code !== 'string') continue;
         const script = document.createElement('script');
-        if (item.file) {
-          script.setAttribute('data-module', String(item.file));
+        const moduleName = item.name || item.file;
+        if (moduleName) {
+          script.setAttribute('data-module', String(moduleName));
         }
         script.textContent = item.code;
         document.body.appendChild(script);
@@ -3568,200 +3351,9 @@ function renderAll(state) {
   renderToast(state);
 }
 
-function extractTurnReplyText(turn) {
-  if (!turn || !Array.isArray(turn.events)) return '';
-  const texts = [];
-  for (const ev of turn.events) {
-    if (ev && ev.type === 'text_delta' && ev.text) {
-      texts.push(ev.text);
-    }
-  }
-  return texts.join('').trim();
-}
-
-function getModelShortLabel(modelSlug, state) {
-  const raw = String(modelSlug || '').trim();
-  if (!raw || raw === 'default') return '';
-  const found = Array.isArray(state?.models)
-    ? state.models.find((m) => (m.model || m.id) === raw)
-    : null;
-  return found?.displayName || found?.model || raw;
-}
-
-function buildSidebarBodyHtml(state) {
-  const rawQuery = sidebarSearchQuery.trim().toLowerCase();
-  const isFiltering = rawQuery.length > 0;
-
-  if (state.projects.length === 0) {
-    return `
-      <div class="sidebar-empty">
-        <span>尚未添加本地项目</span>
-        <button type="button" class="btn btn-primary btn-xs" data-action="open-add-project">+ 添加项目</button>
-      </div>
-    `;
-  }
-
-  const groups = [];
-  for (const proj of state.projects) {
-    const allProjThreads = state.threads.filter(
-      (t) => t.projectId === proj.id && !t.archived,
-    );
-    const projectMatches = isFiltering && String(proj.name || '').toLowerCase().includes(rawQuery);
-    const visibleThreads = isFiltering
-      ? (projectMatches
-          ? allProjThreads
-          : allProjThreads.filter((t) => String(t.title || '新对话').toLowerCase().includes(rawQuery)))
-      : allProjThreads;
-
-    if (isFiltering && visibleThreads.length === 0) {
-      continue;
-    }
-
-    const isActiveProj = state.activeProjectId === proj.id;
-    const isGroupCollapsed = !isFiltering && collapsedProjectIds.has(proj.id);
-
-    let collapsedStatusDotHtml = '';
-    if (isGroupCollapsed) {
-      const hasPendingApproval = allProjThreads.some(
-        (t) => getPendingCountForThread(state, t.id) > 0 || t.status === 'waiting_approval',
-      );
-      const hasRunning = allProjThreads.some((t) => t.status === 'running');
-      if (hasPendingApproval) {
-        collapsedStatusDotHtml = '<span class="cmd-status-dot is-warn project-status-dot" title="包含待审批对话"></span>';
-      } else if (hasRunning) {
-        collapsedStatusDotHtml = '<span class="cmd-status-dot is-running project-status-dot" title="包含运行中对话"></span>';
-      }
-    }
-
-    let threadsHtml = '';
-    if (!isGroupCollapsed) {
-      if (visibleThreads.length === 0) {
-        threadsHtml = `<div class="meta-dim" style="padding: 4px 8px;">暂无对话</div>`;
-      } else {
-        const items = visibleThreads.map((t) => {
-          const isActive = state.activeThreadId === t.id;
-          const pendingCount = getPendingCountForThread(state, t.id);
-          const dotStatus = pendingCount > 0 ? 'waiting_approval' : (t.status || 'idle');
-          const unreadDone = !isActive && state.unreadDoneThreads ? state.unreadDoneThreads[t.id] : '';
-
-          if (state.editingThreadId === t.id) {
-            return `
-              <li class="thread-item ${isActive ? 'is-active' : ''}">
-                <input
-                  type="text"
-                  class="thread-rename-input"
-                  data-rename-thread-id="${escapeHtml(t.id)}"
-                  value="${escapeHtml(t.title)}"
-                  aria-label="重命名对话"
-                >
-              </li>
-            `;
-          }
-
-          return `
-            <li
-              class="thread-item ${isActive ? 'is-active' : ''} ${t.archived ? 'is-archived' : ''}"
-              tabindex="0"
-              data-action="select-thread"
-              data-thread-id="${escapeHtml(t.id)}"
-              aria-selected="${isActive ? 'true' : 'false'}"
-              title="${escapeHtml(t.title)}"
-            >
-              <span class="thread-status-dot status-${escapeHtml(dotStatus)}"></span>
-              <div class="thread-main">
-                <div class="thread-title-row">
-                  <span class="thread-title">${escapeHtml(t.title || '新对话')}</span>
-                  ${unreadDone ? `<span class="thread-done-dot ${unreadDone === 'failed' ? 'is-fail' : 'is-ok'}" title="${unreadDone === 'failed' ? '后台任务已失败' : '后台任务已完成'}"></span>` : ''}
-                  ${pendingCount > 0 ? `<span class="thread-approval-pill">需审批 ${pendingCount}</span>` : ''}
-                </div>
-                <div class="thread-meta-row">
-                  ${t.workspaceMode === 'worktree' && t.worktreeBranch
-                    ? `<span class="thread-wt-chip">${escapeHtml(t.worktreeBranch)}</span>`
-                    : ''}
-                  ${t.forkedFromThreadId
-                    ? `<span class="thread-branch-chip" title="分支自「${escapeHtml(t.forkedFromTitle || '原对话')}」">${ICONS.branch}<span>分支</span></span>`
-                    : ''}
-                  <span>${escapeHtml(formatTime(t.updatedAt || t.createdAt))}</span>
-                </div>
-              </div>
-              <div class="thread-row-actions">
-                <button type="button" class="mini-icon-btn" data-action="rename-thread" data-thread-id="${escapeHtml(t.id)}" title="重命名 (F2)">${ICONS.edit}</button>
-                <button type="button" class="mini-icon-btn" data-action="toggle-archive" data-thread-id="${escapeHtml(t.id)}" title="${t.archived ? '取消归档' : '归档'}">${t.archived ? ICONS.unarchive : ICONS.archive}</button>
-                <button type="button" class="mini-icon-btn is-danger" data-action="ask-delete-thread" data-thread-id="${escapeHtml(t.id)}" title="删除对话">${ICONS.close}</button>
-              </div>
-            </li>
-          `;
-        });
-        threadsHtml = `<ul class="thread-list">${items.join('')}</ul>`;
-      }
-    }
-
-    const threadCount = isFiltering ? visibleThreads.length : allProjThreads.length;
-    groups.push(`
-      <section class="project-group ${isGroupCollapsed ? 'is-collapsed' : ''}">
-        <div class="project-header ${isActiveProj ? 'is-active' : ''}">
-          <button
-            type="button"
-            class="project-select-btn"
-            data-action="toggle-project-collapse"
-            data-project-id="${escapeHtml(proj.id)}"
-            aria-expanded="${isGroupCollapsed ? 'false' : 'true'}"
-            title="${escapeHtml(proj.rootPath)}"
-          >
-            <span class="project-chevron">${ICONS.chevron}</span>
-            <span class="project-name">${escapeHtml(proj.name)}</span>
-            ${threadCount > 0 ? `<span class="project-thread-count">(${threadCount})</span>` : ''}
-            ${collapsedStatusDotHtml}
-            ${proj.isGitRepo ? `<span class="project-git-tag">${escapeHtml(proj.defaultBranch || 'Git')}</span>` : ''}
-          </button>
-          <div class="project-actions">
-            <button type="button" class="mini-icon-btn" data-action="new-thread-for-project" data-project-id="${escapeHtml(proj.id)}" title="在此项目新建对话">${ICONS.plus}</button>
-            <button type="button" class="mini-icon-btn is-danger" data-action="remove-project" data-project-id="${escapeHtml(proj.id)}" title="从列表移除项目（不删本地文件）">${ICONS.close}</button>
-          </div>
-        </div>
-        ${threadsHtml}
-      </section>
-    `);
-  }
-
-  if (isFiltering && groups.length === 0) {
-    return `<div class="sidebar-search-empty">未找到匹配的对话</div>`;
-  }
-
-  return groups.join('');
-}
-
 function ensureSidebarChrome() {
   if (els.sidebarMain.querySelector('.sidebar-scroll')) return;
-  els.sidebarMain.innerHTML = `
-    <div class="sidebar-header">
-      <div class="brand-title">
-        ${ICONS.brand}
-        <span>Codex Deck</span>
-      </div>
-      <div class="sidebar-header-actions">
-        <button type="button" class="mini-icon-btn" data-action="open-add-project" title="添加本地项目">${ICONS.folder}</button>
-        <button type="button" class="mini-icon-btn sidebar-close-btn" data-action="close-sidebar" title="关闭侧栏">${ICONS.close}</button>
-      </div>
-    </div>
-    <div class="sidebar-primary-actions">
-      <button type="button" class="btn sidebar-new-thread-cta" data-action="new-thread" title="新建对话">${ICONS.plus}<span>新建对话</span></button>
-      <div class="sidebar-search-box">
-        <span class="sidebar-search-icon">${ICONS.search}</span>
-        <input
-          id="sidebar-search-input"
-          type="search"
-          class="sidebar-search-input"
-          placeholder="搜索项目或对话..."
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="搜索项目或对话"
-        >
-        <button type="button" class="mini-icon-btn sidebar-search-clear hidden" data-action="clear-sidebar-search" title="清除筛选">${ICONS.close}</button>
-      </div>
-    </div>
-    <div class="sidebar-scroll"></div>
-  `;
+  els.sidebarMain.innerHTML = buildSidebarChromeHtml();
 }
 
 function syncSidebarChromeState(state) {
@@ -3785,12 +3377,7 @@ function renderSidebarFooter(state) {
   const sig = JSON.stringify({ archivedCount, isRestarting });
   if (sig === lastSig.sidebarFooter) return;
   lastSig.sidebarFooter = sig;
-
-  els.sidebarFooter.innerHTML = `
-    <button type="button" class="sidebar-footer-btn" data-action="open-archive-modal" title="查看已归档对话">${ICONS.archive}<span>归档</span>${archivedCount > 0 ? `<span class="sidebar-footer-badge">${archivedCount}</span>` : ''}</button>
-    <button type="button" class="sidebar-footer-btn" data-action="open-cli-settings" title="Codex CLI 设置 (/settings)">${ICONS.settings}<span>设置</span></button>
-    <button type="button" class="sidebar-footer-btn${isRestarting ? ' is-restarting' : ''}" data-action="restart-app" ${isRestarting ? 'disabled' : ''} title="重启 Codex Deck 并热加载">${ICONS.refresh}<span>重启</span></button>
-  `;
+  els.sidebarFooter.innerHTML = renderSidebarFooterHtml(state, { isRestarting });
 }
 
 function updateSidebarScrollOnly(state) {
@@ -3798,7 +3385,7 @@ function updateSidebarScrollOnly(state) {
   syncSidebarChromeState(state);
   const scrollEl = els.sidebarMain.querySelector('.sidebar-scroll');
   if (scrollEl) {
-    scrollEl.innerHTML = buildSidebarBodyHtml(state);
+    scrollEl.innerHTML = buildSidebarBodyHtml(state, { sidebarSearchQuery, collapsedProjectIds });
   }
   lastSig.sidebar = computeSidebarSig(state);
 }
@@ -3843,7 +3430,7 @@ function renderSidebar(state) {
   syncSidebarChromeState(state);
   const scrollEl = els.sidebarMain.querySelector('.sidebar-scroll');
   if (scrollEl) {
-    scrollEl.innerHTML = buildSidebarBodyHtml(state);
+    scrollEl.innerHTML = buildSidebarBodyHtml(state, { sidebarSearchQuery, collapsedProjectIds });
   }
 
   if (state.editingThreadId) {
@@ -3862,7 +3449,6 @@ function renderTopbar(state) {
   const hasTurns = getActiveTurns(state).length > 0;
   const sideChatRunning = hasAnyRunningSideChat(state);
   const moreMenuOpen = state.openDropdown === 'threadMore';
-  const cwdPath = thread?.cwd || project?.rootPath || '';
 
   const sig = JSON.stringify({
     layoutMode: state.layoutMode,
@@ -3885,145 +3471,7 @@ function renderTopbar(state) {
   if (sig === lastSig.topbar) return;
   lastSig.topbar = sig;
 
-  const isNarrow = state.layoutMode === 'narrow';
-  const leftExpanded = isNarrow ? state.sidebarOpen : !state.sidebarCollapsed;
-  const titleText = thread
-    ? thread.title || '新对话'
-    : project ? `新对话 · ${project.name}` : 'Codex Deck';
-
-  const currentModel = thread ? (thread.model || 'default') : (state.draft.model || 'default');
-  const currentPerm = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
-
-  const diffBadgeText = diffSummary
-    ? `+${Number(diffSummary.additions || 0)} / -${Number(diffSummary.deletions || 0)}`
-    : '改动';
-
-  const moreItems = [];
-  if (thread?.providerThreadId) {
-    moreItems.push({
-      action: 'fork-current-thread',
-      icon: ICONS.branch,
-      label: '从当前进度创建分支',
-      desc: '保留原对话，创建独立分支 (/fork)',
-      disabled: thread.status === 'running' || thread.status === 'waiting_approval',
-    });
-    moreItems.push({
-      action: 'copy-resume',
-      icon: ICONS.terminal,
-      label: '复制 codex resume',
-      desc: '在终端中继续当前会话',
-      title: `codex resume ${thread.providerThreadId}`,
-    });
-  }
-  if (cwdPath) {
-    moreItems.push({
-      action: 'copy-cwd',
-      icon: ICONS.folder,
-      label: '复制工作目录路径',
-      desc: cwdPath,
-      dataPath: cwdPath,
-      title: cwdPath,
-    });
-  }
-  if (thread && hasTurns) {
-    moreItems.push({
-      action: 'copy-summary',
-      icon: ICONS.copy,
-      label: '复制当前对话摘要',
-      desc: '复制本会话要点摘要',
-    });
-  }
-
-  const moreMenuHtml = moreItems.length > 0
-    ? `
-      <div class="topbar-more-wrap ${moreMenuOpen ? 'is-open' : ''}">
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon ${moreMenuOpen ? 'is-active-toggle' : ''}"
-          data-action="toggle-dropdown"
-          data-dropdown="threadMore"
-          aria-haspopup="menu"
-          aria-expanded="${moreMenuOpen ? 'true' : 'false'}"
-          title="更多会话操作"
-          aria-label="更多会话操作"
-        >${ICONS.more}</button>
-        ${moreMenuOpen
-          ? `
-            <div class="popover-menu is-align-right topbar-more-menu" role="menu">
-              ${moreItems.map((item) => `
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="popover-item ${item.disabled ? 'is-disabled' : ''}"
-                  ${item.disabled ? 'disabled' : ''}
-                  data-action="${escapeHtml(item.action)}"
-                  ${item.dataPath ? `data-path="${escapeHtml(item.dataPath)}"` : ''}
-                  title="${escapeHtml(item.title || item.desc || item.label)}"
-                >
-                  <span class="popover-item-icon">${item.icon || ''}</span>
-                  <div class="popover-item-text">
-                    <span class="popover-item-label">${escapeHtml(item.label)}</span>
-                    ${item.desc ? `<span class="popover-item-desc">${escapeHtml(item.desc)}</span>` : ''}
-                  </div>
-                </button>
-              `).join('')}
-            </div>
-          `
-          : ''}
-      </div>
-    `
-    : '';
-
-  const sideActive = state.rightPanelOpen && state.rightPanelTab === 'side';
-  const diffActive = state.rightPanelOpen && state.rightPanelTab === 'diff';
-
-  const threadTitle = thread ? (thread.title || '新对话') : '新对话';
-  els.topbar.innerHTML = `
-    <div class="topbar-left">
-      <button type="button" class="btn btn-ghost btn-icon ${leftExpanded ? 'is-active-toggle' : ''}" data-action="toggle-left-sidebar" title="${leftExpanded ? '收起左侧边栏' : '展开左侧边栏'}">${ICONS.panelLeft}</button>
-      ${isNarrow || state.sidebarCollapsed
-        ? `<button type="button" class="btn btn-ghost btn-xs" data-action="new-thread" ${state.projects.length ? '' : 'disabled'} title="新建对话">${ICONS.plus}<span class="topbar-btn-label">新建</span></button>`
-        : ''}
-      <div class="topbar-breadcrumb">
-        ${project
-          ? `<span class="topbar-crumb-project" title="${escapeHtml(cwdPath)}">${escapeHtml(project.name)}</span><span class="topbar-crumb-sep" aria-hidden="true">/</span>`
-          : ''}
-        <span class="topbar-title" title="${escapeHtml(titleText)}">${escapeHtml(threadTitle)}</span>
-        ${thread?.workspaceMode === 'worktree' && thread?.worktreeBranch
-          ? `<span class="badge badge-worktree">${escapeHtml(thread.worktreeBranch)}</span>`
-          : ''}
-        ${isNarrow
-          ? `<span class="badge badge-neutral" title="当前模型与权限">${escapeHtml(currentModel)} · ${escapeHtml(currentPerm)}</span>`
-          : ''}
-      </div>
-    </div>
-    <div class="topbar-right">
-      ${state.sseStatus === 'reconnecting'
-        ? '<span class="badge badge-warn">重连中...</span>'
-        : ''}
-      ${!isNarrow && state.codex?.mode === 'exec-fallback'
-        ? '<span class="badge badge-warn" title="app-server 不可用，已自动降级为 codex exec">兼容模式</span>'
-        : ''}
-      <button type="button" class="btn btn-xs ${thread?.goal ? 'btn-ghost topbar-goal-btn has-goal is-' + escapeHtml(getGoalStatusMeta(thread.goal.status).tone) : 'btn-ghost topbar-goal-btn'}" data-action="open-goal-modal" title="${thread?.goal ? `持续目标（${getGoalStatusMeta(thread.goal.status).label}）：${escapeHtml(thread.goal.objective)}` : '开启持续目标模式 (/goal)'}" aria-label="持续目标">${ICONS.target}${isNarrow ? '' : '<span class="topbar-btn-label">持续目标</span>'}${thread?.goal && (thread.goal.status === 'active' || thread.goal.status === 'paused') ? `<span class="goal-status-dot is-${escapeHtml(getGoalStatusMeta(thread.goal.status).tone)}"></span>` : ''}</button>
-      <div class="topbar-seg-group" role="group" aria-label="右侧工作区">
-        <button type="button" class="topbar-seg-btn ${sideActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="side" aria-pressed="${sideActive ? 'true' : 'false'}" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span class="topbar-btn-label">侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
-        ${thread
-          ? `<button type="button" class="topbar-seg-btn ${diffActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="diff" aria-pressed="${diffActive ? 'true' : 'false'}" title="查看文件改动与 Worktree">${ICONS.diff}<span class="topbar-btn-label">${escapeHtml(diffBadgeText)}</span></button>`
-          : ''}
-      </div>
-      ${moreMenuHtml}
-    </div>
-  `;
-}
-
-function formatDurationCompact(totalSeconds) {
-  const sec = Math.max(0, Math.round(Number(totalSeconds || 0)));
-  if (sec < 60) return `${sec}s`;
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m ${String(s).padStart(2, '0')}s`;
+  els.topbar.innerHTML = renderTopbarHtml(state, { thread, project, diffSummary, hasTurns, sideChatRunning });
 }
 
 function renderGoalBanner(state) {
@@ -4043,49 +3491,14 @@ function renderGoalBanner(state) {
   if (sig === lastSig.goalBanner) return;
   lastSig.goalBanner = sig;
 
-  if (!goal) {
+  const html = renderGoalBannerHtml(state);
+  if (!html) {
     els.goalBanner.classList.add('hidden');
     els.goalBanner.innerHTML = '';
     return;
   }
-
-  const meta = getGoalStatusMeta(goal.status);
-  const tokensUsed = Number(goal.tokensUsed || 0);
-  const hasBudget = typeof goal.tokenBudget === 'number' && goal.tokenBudget > 0;
-  const progressPct = hasBudget ? Math.min(100, Math.round((tokensUsed / goal.tokenBudget) * 100)) : 0;
-  const tokenText = hasBudget
-    ? `${formatCompactNumber(tokensUsed)} / ${formatCompactNumber(goal.tokenBudget)} tokens`
-    : `${formatCompactNumber(tokensUsed)} tokens`;
-  const timeText = formatDurationCompact(goal.timeUsedSeconds);
-  const canTogglePause = goal.status === 'active' || goal.status === 'paused';
-
   els.goalBanner.classList.remove('hidden');
-  els.goalBanner.innerHTML = `
-    <div class="goal-banner-card is-${escapeHtml(meta.tone)}">
-      <div class="goal-banner-main">
-        <span class="goal-pill is-${escapeHtml(meta.tone)}">
-          <span class="goal-status-dot is-${escapeHtml(meta.tone)}"></span>
-          <span>${escapeHtml(meta.label)}</span>
-        </span>
-        <span class="goal-objective" title="${escapeHtml(goal.objective || '')}">${escapeHtml(goal.objective || '')}</span>
-      </div>
-      <div class="goal-banner-right">
-        <span class="goal-progress" title="已用 Token：${tokensUsed}${hasBudget ? ` / 预算 ${goal.tokenBudget}` : ''} · 已耗时 ${timeText}">
-          ${hasBudget
-            ? `<span class="goal-progress-bar"><span class="goal-progress-fill is-${escapeHtml(meta.tone)}" style="width:${progressPct}%;"></span></span>`
-            : ''}
-          <span class="goal-progress-text">${escapeHtml(tokenText)} · ${escapeHtml(timeText)}</span>
-        </span>
-        <div class="goal-actions">
-          ${canTogglePause
-            ? `<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-goal-pause" title="${goal.status === 'active' ? '暂停持续目标' : '恢复持续目标'}">${goal.status === 'active' ? `${ICONS.pause}<span>暂停</span>` : `${ICONS.play}<span>继续</span>`}</button>`
-            : ''}
-          <button type="button" class="btn btn-ghost btn-xs" data-action="open-goal-modal" title="编辑持续目标">编辑</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="clear-goal" title="清除持续目标">清除</button>
-        </div>
-      </div>
-    </div>
-  `;
+  els.goalBanner.innerHTML = html;
 }
 
 function renderDiagnosticBanner(state) {
@@ -4097,52 +3510,9 @@ function renderDiagnosticBanner(state) {
   if (sig === lastSig.diagnostic) return;
   lastSig.diagnostic = sig;
 
-  const blocks = [];
-
-  if (state.authError) {
-    blocks.push(`
-      <div class="diag-card">
-        <div class="diag-head">
-          <span>Sidecar 访问鉴权失败</span>
-          <button type="button" class="btn btn-xs" data-action="refresh-bootstrap">重试</button>
-        </div>
-        <div class="diag-meta">${escapeHtml(state.authError)}</div>
-      </div>
-    `);
-  }
-
-  if (state.codex && (!state.codex.available || state.codex.needsLogin)) {
-    const isLogin = state.codex.available && state.codex.needsLogin;
-    const title = isLogin ? 'Codex CLI 需要登录认证' : '未检测到可用的 Codex CLI';
-    blocks.push(`
-      <div class="diag-card ${isLogin ? 'is-warning' : ''}">
-        <div class="diag-head">
-          <span>${title}</span>
-          <button type="button" class="btn btn-xs" data-action="refresh-bootstrap">重新检测</button>
-        </div>
-        <div class="diag-meta">
-          检测路径：<code class="diag-code">${escapeHtml(state.codex.binPath || '未找到 codex 可执行文件')}</code>
-        </div>
-        ${state.codex.error
-          ? `<div class="diag-meta">错误信息：${escapeHtml(state.codex.error)}</div>`
-          : ''}
-        <div class="diag-meta">
-          指引：请在终端运行 <code class="diag-code">codex login</code> 完成登录（或确认 <code class="diag-code">codex --version</code> 可正常执行，自定义路径可通过环境变量 <code class="diag-code">CODEX_BIN</code> 指定）。
-        </div>
-      </div>
-    `);
-  }
-
-  if (state.layoutMode === 'narrow' && state.codex?.available && !state.codex?.needsLogin && state.codex?.mode === 'exec-fallback') {
-    blocks.push(`
-      <div class="compat-strip">
-        <span>兼容模式（不支持运行中审批与纠偏）</span>
-      </div>
-    `);
-  }
-
-  els.diagnostic.innerHTML = blocks.join('');
-  els.diagnostic.classList.toggle('hidden', blocks.length === 0);
+  const html = renderDiagnosticBannerHtml(state);
+  els.diagnostic.innerHTML = html;
+  els.diagnostic.classList.toggle('hidden', !html);
 }
 
 function scheduleChatRender(state) {
@@ -4160,18 +3530,6 @@ function syncChatStageEmptyState(state) {
   const hasActiveApproval = thread ? getActivePendingApprovals(state).length > 0 : false;
   const isEmptyStage = !state.loading && state.projects.length > 0 && turns.length === 0 && !hasActiveApproval;
   els.chatStage.classList.toggle('is-empty-stage', isEmptyStage);
-}
-
-function getTurnRailPreview(turn) {
-  const raw = String(turn?.prompt || '').replace(/\s+/g, ' ').trim();
-  if (raw) {
-    return raw.length > 48 ? `${raw.slice(0, 47)}…` : raw;
-  }
-  const atts = Array.isArray(turn?.attachments) ? turn.attachments : [];
-  if (atts.length > 0) {
-    return `[附件] ${atts[0].name || '文件'}`;
-  }
-  return '（无文本）';
 }
 
 function updateActiveTurnRailItem() {
@@ -4233,22 +3591,7 @@ function renderTurnRail(state) {
   lastSig.turnRail = sig;
 
   els.turnRail.classList.remove('hidden');
-  els.turnRail.innerHTML = turns.map((turn, idx) => {
-    const isActive = turn.id === activeTurnRailId;
-    const statusCls = turn.status === 'running'
-      ? ' is-running'
-      : ((turn.status === 'failed' || turn.status === 'error') ? ' is-failed' : '');
-    const previewText = getTurnRailPreview(turn);
-    return `
-      <button type="button" class="turn-rail-item${isActive ? ' is-active' : ''}${statusCls}" data-action="jump-to-turn" data-turn-id="${escapeHtml(turn.id)}" aria-label="跳转到第 ${idx + 1} 轮">
-        <span class="turn-rail-tick"></span>
-        <span class="turn-rail-tooltip" role="tooltip">
-          <span class="turn-rail-index">#${idx + 1}</span>
-          <span class="turn-rail-preview">${escapeHtml(previewText)}</span>
-        </span>
-      </button>
-    `;
-  }).join('');
+  els.turnRail.innerHTML = renderTurnRailHtml(turns, activeTurnRailId);
 }
 
 function renderChatStream(state) {
@@ -4272,48 +3615,7 @@ function renderChatStream(state) {
     const existingInputVal = container.querySelector('#onboard-root-path')?.value || '';
     if (container.dataset.viewSig !== onboardSig) {
       container.dataset.viewSig = onboardSig;
-      const examplePath = hostWorkspacePaths[0] || getQuickFillExamplePath(state);
-      const workspaceButtons = hostWorkspacePaths.length > 0
-        ? `
-          <div class="quick-fill-row">
-            <span>当前 Antigravity 工作区：</span>
-            ${hostWorkspacePaths.map((wp) => `
-              <button type="button" class="chip-btn chip-btn-accent" data-action="add-workspace-direct" data-path="${escapeHtml(wp)}">+ ${escapeHtml(wp)}</button>
-            `).join('')}
-          </div>
-        `
-        : '';
-      container.innerHTML = `
-        <div class="onboarding-card">
-          <div class="hero-badge">${ICONS.brand}<span>Codex Deck</span></div>
-          <h2>选择本地项目，开始 Codex 对话</h2>
-          <p class="onboarding-sub">
-            直连本机 Codex CLI 与登录态，零主模型消耗；支持流式思考、运行中审批/纠偏与 Git Worktree 隔离。
-          </p>
-          <div class="folder-picker-bar">
-            <button type="button" class="btn btn-primary" data-action="pick-native-dir" data-target="onboard">${ICONS.folder}<span>从资源管理器选择文件夹</span></button>
-            <button type="button" class="btn" data-action="open-add-project">内置目录浏览器</button>
-          </div>
-          ${workspaceButtons}
-          <form id="onboard-project-form" class="form-field" style="gap: 10px;">
-            <div class="form-field">
-              <label for="onboard-root-path">或直接输入项目绝对路径</label>
-              <div class="path-input-row">
-                <input id="onboard-root-path" type="text" class="text-input" value="${escapeHtml(existingInputVal)}" placeholder="/path/to/your/repo" autocomplete="off">
-                <button type="button" class="btn btn-xs" data-action="quick-fill-onboard" data-path="${escapeHtml(examplePath)}">填入示例</button>
-              </div>
-            </div>
-            <div class="form-field">
-              <label for="onboard-name">显示名称（可选，默认取目录名）</label>
-              <input id="onboard-name" type="text" class="text-input" placeholder="例如：my-app" autocomplete="off">
-            </div>
-            <div id="onboard-error" class="inline-alert inline-alert-error hidden"></div>
-            <div>
-              <button id="onboard-submit" type="submit" class="btn btn-primary">添加项目并开始</button>
-            </div>
-          </form>
-        </div>
-      `;
+      container.innerHTML = renderOnboardHtml(state, { hostWorkspacePaths, existingInputVal });
     }
     return;
   }
@@ -4329,25 +3631,7 @@ function renderChatStream(state) {
     const draftSig = `draft-hero:${[project?.id || '', project?.name || '', cwdPath, isGit ? '1' : '0', project?.defaultBranch || ''].join('|')}`;
     if (container.dataset.viewSig !== draftSig) {
       container.dataset.viewSig = draftSig;
-      container.innerHTML = `
-        <div class="draft-hero">
-          <h2 class="draft-hero-title">想让 Codex 帮你做什么？</h2>
-          ${project
-            ? `
-              <div class="draft-hero-meta">
-                <span class="draft-hero-path" title="${escapeHtml(cwdPath)}">${escapeHtml(project.name)}</span>
-                <span class="draft-hero-sep" aria-hidden="true">·</span>
-                <span class="draft-hero-git ${isGit ? 'is-git' : 'is-plain'}">${isGit ? ICONS.branch : ''}<span>${escapeHtml(gitLabel)}</span></span>
-              </div>
-            `
-            : ''}
-          <div class="draft-hero-prompts" aria-label="快捷提示词">
-            <button type="button" class="draft-prompt-chip" data-action="fill-prompt" data-prompt="请梳理当前项目的目录结构、核心模块与运行入口。">梳理项目结构</button>
-            <button type="button" class="draft-prompt-chip" data-action="fill-prompt" data-prompt="请检查当前项目中的潜在 Bug、边界条件与错误处理缺陷，并按优先级列出建议。">检查潜在 Bug</button>
-            <button type="button" class="draft-prompt-chip" data-action="fill-prompt" data-prompt="请运行项目测试并分析结果；如有失败，请定位根因并给出修复方案。">运行并分析测试</button>
-          </div>
-        </div>
-      `;
+      container.innerHTML = renderDraftHeroHtml(project);
     }
     return;
   }
@@ -4428,914 +3712,6 @@ function renderChatStream(state) {
   updateActiveTurnRailItem();
 }
 
-function renderActivityDetailItemHtml(block, state) {
-  const isExpanded = state.expandedKeys.has(block.key);
-
-  if (block.kind === 'thinking') {
-    return `
-      <details class="event-thinking is-nested" data-block-key="${escapeHtml(block.key)}"${isExpanded ? ' open' : ''}>
-        <summary>
-          ${ICONS.spark}
-          <span>${block.streaming ? '正在思考...' : '思考过程'}</span>
-          <span class="meta-dim">${block.text.length} 字符</span>
-          ${ICONS.chevron}
-        </summary>
-        <div class="thinking-body">${renderMarkdown(block.text)}</div>
-      </details>
-    `;
-  }
-
-  if (block.kind === 'command') {
-    const firstLine = (block.command || '').split('\n')[0] || '(命令)';
-    const dotCls = block.running ? 'is-running' : (block.exitCode === 0 ? 'is-ok' : 'is-fail');
-    const exitLabel = block.running
-      ? '运行中'
-      : (block.exitCode === null || block.exitCode === undefined ? '已结束' : `exit ${block.exitCode}`);
-    const exitCls = block.running ? '' : (block.exitCode === 0 ? 'is-ok' : 'is-fail');
-
-    const isFailed = !block.running && (
-      (block.exitCode !== null && block.exitCode !== undefined && block.exitCode !== 0)
-      || block.status === 'failed'
-      || block.status === 'error'
-    );
-
-    return `
-      <details class="event-command is-nested" data-block-key="${escapeHtml(block.key)}"${isExpanded ? ' open' : ''}>
-        <summary class="${isFailed ? 'is-failed' : ''}">
-          <span class="cmd-status-dot ${dotCls}"></span>
-          <span class="cmd-summary-line" title="${escapeHtml(block.command)}">$ ${escapeHtml(firstLine)}</span>
-          <span class="cmd-exit-pill ${exitCls}">${escapeHtml(exitLabel)}</span>
-          ${ICONS.chevron}
-        </summary>
-        <div class="cmd-body">
-          <div class="cmd-full-cmd">${escapeHtml(block.command)}${block.cwd ? `\ncwd: ${escapeHtml(block.cwd)}` : ''}</div>
-          <pre class="cmd-output"><code>${escapeHtml(block.output || (block.running ? '等待命令输出...' : '(无输出)'))}</code></pre>
-        </div>
-      </details>
-    `;
-  }
-
-  if (block.kind === 'file_change') {
-    const kindCls = block.changeKind === 'create'
-      ? 'kind-create'
-      : block.changeKind === 'delete' ? 'kind-delete' : 'kind-modify';
-    const kindLabel = block.changeKind === 'create'
-      ? '新增'
-      : block.changeKind === 'delete' ? '删除' : '修改';
-
-    if (block.diff) {
-      const fcFailed = block.status === 'failed' || block.status === 'error';
-      return `
-        <details class="event-file-change is-nested" data-block-key="${escapeHtml(block.key)}"${isExpanded ? ' open' : ''}>
-          <summary class="${fcFailed ? 'is-failed' : ''}">
-            <span class="fc-kind ${kindCls}">${kindLabel}</span>
-            <span class="fc-path">${escapeHtml(block.path)}</span>
-            <span class="meta-dim">Diff</span>
-            ${ICONS.chevron}
-          </summary>
-          <div class="fc-diff-body">${renderUnifiedDiffHtml(block.diff)}</div>
-        </details>
-      `;
-    }
-
-    return `
-      <div class="event-file-change is-nested">
-        <div class="fc-summary">
-          <span class="fc-kind ${kindCls}">${kindLabel}</span>
-          <span class="fc-path">${escapeHtml(block.path)}</span>
-        </div>
-      </div>
-    `;
-  }
-
-  if (block.kind === 'subagent') {
-    const st = String(block.status || '').toLowerCase();
-    const isRunning = st === 'running' || st === 'inprogress' || st === 'in_progress';
-    const isFailed = st === 'failed' || st === 'error';
-    const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
-    return `
-      <div class="event-status-line${isFailed ? ' is-failed' : ''}">
-        <span class="cmd-status-dot ${dotCls}"></span>
-        <span>子代理 ${escapeHtml(block.label)}${block.model ? ` (${escapeHtml(block.model)})` : ''}</span>
-      </div>
-    `;
-  }
-
-  if (block.kind === 'approval') {
-    return renderApprovalCardHtml({
-      approvalId: block.approvalId,
-      kind: block.approvalKind,
-      summary: block.summary,
-      detail: block.detail,
-      pending: block.pending,
-      decision: block.decision,
-      answerSummary: block.answerSummary,
-      busy: state.busyApprovals.has(block.approvalId),
-      inDock: false,
-    });
-  }
-
-  if (block.kind === 'status') {
-    const isFailed = block.status === 'failed' || block.status === 'error' || block.level === 'error';
-    return `<div class="event-status-line${isFailed ? ' is-failed' : ''}">• ${escapeHtml(block.message)}</div>`;
-  }
-
-  return '';
-}
-
-function renderPlanProgressHtml(plan, turnId, isTurnActive, state) {
-  if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) return '';
-  const total = plan.steps.length;
-  let done = 0;
-  let activeStep = null;
-  for (const s of plan.steps) {
-    const st = String(s.status || '').toLowerCase();
-    if (st === 'completed' || st === 'done') done += 1;
-    else if (!activeStep && (st === 'inprogress' || st === 'in_progress')) activeStep = s;
-  }
-  const pct = Math.round((done / total) * 100);
-  const key = `${turnId}:plan-card`;
-  const isExpanded = state.expandedKeys.has(key);
-  const headline = activeStep
-    ? `当前步骤：${activeStep.step}`
-    : done === total
-      ? `已完成全部 ${total} 个任务步骤`
-      : `任务进度（${done}/${total}）`;
-
-  return `
-    <details class="plan-progress-card" data-block-key="${escapeHtml(key)}"${isExpanded ? ' open' : ''}>
-      <summary class="plan-progress-summary">
-        <span class="cmd-status-dot ${isTurnActive && done < total ? 'is-running' : 'is-ok'}"></span>
-        <span class="plan-progress-title">${escapeHtml(headline)}</span>
-        <span class="activity-chip">${done}/${total}</span>
-        ${ICONS.chevron}
-      </summary>
-      <div class="plan-progress-bar-wrap">
-        <div class="plan-progress-bar-fill" style="width:${pct}%"></div>
-      </div>
-      <div class="plan-progress-body">
-        ${plan.explanation ? `<div class="plan-explanation">${escapeHtml(plan.explanation)}</div>` : ''}
-        <ul class="plan-step-list">
-          ${plan.steps.map((s) => {
-            const st = String(s.status || '').toLowerCase();
-            const isDone = st === 'completed' || st === 'done';
-            const isCur = st === 'inprogress' || st === 'in_progress';
-            const cls = isDone ? 'is-done' : isCur ? 'is-active' : 'is-pending';
-            const mark = isDone ? '✓' : isCur ? '●' : '○';
-            return `<li class="plan-step-item ${cls}"><span class="plan-step-mark">${mark}</span><span>${escapeHtml(s.step)}</span></li>`;
-          }).join('')}
-        </ul>
-      </div>
-    </details>
-  `;
-}
-
-function formatWorkDuration(ms) {
-  const num = Number(ms || 0);
-  if (!Number.isFinite(num) || num <= 0) return '';
-  if (num < 1000) return '不到 1 秒';
-  const totalSec = Math.round(num / 1000);
-  if (totalSec < 60) return `${totalSec} 秒`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  if (mins < 60) {
-    return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`;
-  }
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hrs} 小时 ${remMins} 分` : `${hrs} 小时`;
-}
-
-function renderActivityGroupHtml(group, state, turn = null, totalActivityGroups = 1) {
-  const isExpanded = state.expandedKeys.has(group.key);
-  const c = group.counts || {};
-  const stepParts = [];
-  if (c.commands > 0) {
-    stepParts.push(`${c.commands} 条命令${c.failedCommands > 0 ? ` (${c.failedCommands} 失败)` : ''}`);
-  }
-  if (c.files > 0) {
-    stepParts.push(`${c.files} 个文件`);
-  }
-  if (c.subagents > 0) {
-    stepParts.push(`${c.subagents} 个子代理`);
-  }
-  if (c.resolvedApprovals > 0) {
-    stepParts.push(`${c.resolvedApprovals} 次审批`);
-  }
-  if (stepParts.length === 0 && c.statuses > 0) {
-    stepParts.push(`${c.statuses} 条状态`);
-  }
-
-  let durationMs = group.durationMs || 0;
-  if (turn && totalActivityGroups === 1 && turn.startedAt && turn.finishedAt && turn.finishedAt > turn.startedAt) {
-    durationMs = turn.finishedAt - turn.startedAt;
-  } else if (group.isRunning && turn?.startedAt) {
-    durationMs = Math.max(0, Date.now() - turn.startedAt);
-  }
-  const durationLabel = formatWorkDuration(durationMs);
-
-  let headline = '';
-  if (group.isRunning) {
-    headline = group.latestAction
-      ? `正在工作 · ${group.latestAction}`
-      : '正在工作...';
-  } else if (durationLabel) {
-    headline = `工作了 ${durationLabel}`;
-  } else {
-    headline = `已完成 ${group.items.length} 项步骤`;
-  }
-
-  const tooltip = stepParts.length > 0 ? `${headline}（${stepParts.join(' · ')}）` : headline;
-
-  return `
-    <details class="activity-group ${group.isRunning ? 'is-running' : ''}" data-block-key="${escapeHtml(group.key)}"${isExpanded ? ' open' : ''}>
-      <summary class="activity-group-summary" title="${escapeHtml(tooltip)}">
-        ${group.isRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
-        <span class="activity-group-title">${escapeHtml(headline)}</span>
-        ${ICONS.chevron}
-      </summary>
-      <div class="activity-group-body">
-        ${stepParts.length > 0 ? `<div class="activity-detail-meta">${escapeHtml(stepParts.join(' · '))}</div>` : ''}
-        ${group.items.map((item) => renderActivityDetailItemHtml(item, state)).join('')}
-      </div>
-    </details>
-  `;
-}
-
-function getCompactThinkingInlineText(rawText) {
-  const trimmed = String(rawText || '').trim();
-  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
-  if (/^(?:#{1,6}\s|>|[-*+]\s|\d+\.\s|```|~~~|-{3,}|\*{3,}|_{3,})/.test(trimmed)) {
-    return null;
-  }
-  let candidate = trimmed;
-  const boldMatch = candidate.match(/^\*\*([\s\S]+)\*\*$/);
-  if (boldMatch && !boldMatch[1].includes('**')) {
-    candidate = boldMatch[1].trim();
-  } else {
-    const underscoreBoldMatch = candidate.match(/^__([\s\S]+)__$/);
-    if (underscoreBoldMatch && !underscoreBoldMatch[1].includes('__')) {
-      candidate = underscoreBoldMatch[1].trim();
-    }
-  }
-  if (!candidate) return null;
-  const plain = candidate
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`~]/g, '')
-    .trim();
-  if (plain.length > 140) return null;
-  return candidate;
-}
-
-function renderThinkingInlineHtml(block) {
-  const text = String(block?.text || '').trim();
-  if (!text) return '';
-  const streamCls = block.streaming ? ' is-streaming' : '';
-  const compactCandidate = getCompactThinkingInlineText(text);
-  if (compactCandidate) {
-    const renderedInline = renderMarkdown(compactCandidate).trim();
-    const unwrapped = renderedInline.match(/^<p>([\s\S]*)<\/p>$/);
-    if (unwrapped) {
-      const label = block.streaming ? '正在思考' : '思考过程';
-      return `<div class="thinking-inline is-compact${streamCls}"><span class="thinking-inline-label">${ICONS.spark}<span>${label}</span></span><span class="thinking-inline-sep" aria-hidden="true">·</span><span class="thinking-inline-inline-text">${unwrapped[1]}</span></div>`;
-    }
-  }
-  return `
-    <div class="thinking-inline is-multiline${streamCls}">
-      <div class="thinking-inline-head">
-        ${ICONS.spark}
-        <span>${block.streaming ? '正在思考...' : '思考过程'}</span>
-      </div>
-      <div class="thinking-inline-body">${renderMarkdown(text)}</div>
-    </div>
-  `;
-}
-
-function computeProcessTraceStats(items = []) {
-  let thinkingCount = 0;
-  let activityCount = 0;
-  let totalDurationMs = 0;
-  let hasRunning = false;
-  let hasError = false;
-
-  for (const entry of items) {
-    const b = entry?.block || entry;
-    if (!b) continue;
-    if (b.kind === 'thinking') {
-      thinkingCount += 1;
-      if (b.streaming) hasRunning = true;
-    } else if (b.kind === 'activity_group') {
-      const stepCount = Array.isArray(b.items) ? b.items.length : 1;
-      activityCount += stepCount > 0 ? stepCount : 1;
-      let dur = Number(b.durationMs);
-      if (!Number.isFinite(dur) || dur <= 0) {
-        const started = Number(b.startedAt || 0);
-        const finished = Number(b.finishedAt || 0);
-        dur = finished > started && started > 0 ? (finished - started) : 0;
-      }
-      if (dur > 0) totalDurationMs += dur;
-      if (b.isRunning) hasRunning = true;
-      if (b.hasError) hasError = true;
-    }
-  }
-
-  return { thinkingCount, activityCount, totalDurationMs, hasRunning, hasError };
-}
-
-function renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix = false } = {}) {
-  const { thinkingCount, activityCount, totalDurationMs, hasRunning } = computeProcessTraceStats(items);
-  let summaryText = '';
-  if (thinkingCount >= 2 && activityCount > 0) {
-    summaryText = isLivePrefix
-      ? `已完成 ${thinkingCount} 轮思考 · ${activityCount} 项步骤`
-      : `思考 ${thinkingCount} 轮 · 执行 ${activityCount} 项步骤`;
-  } else if (thinkingCount >= 2 && activityCount === 0) {
-    summaryText = isLivePrefix
-      ? `已完成 ${thinkingCount} 轮思考`
-      : `思考了 ${thinkingCount} 轮`;
-  } else if (activityCount > 0) {
-    summaryText = isLivePrefix && thinkingCount === 1
-      ? `已完成 1 轮思考 · ${activityCount} 项步骤`
-      : `完成了 ${activityCount} 项步骤`;
-  } else {
-    summaryText = `思考了 ${Math.max(1, thinkingCount)} 轮`;
-  }
-
-  const durationLabel = totalDurationMs >= 1000 ? formatWorkDuration(totalDurationMs) : '';
-  const fullLabel = durationLabel ? `${summaryText} · ${durationLabel}` : summaryText;
-  const isOpen = Boolean(traceKey && state?.expandedKeys?.has(traceKey));
-
-  return `
-    <details class="process-trace-fold${isLivePrefix ? ' is-live-prefix' : ''}${hasRunning ? ' is-running' : ''}" data-block-key="${escapeHtml(traceKey)}"${isOpen ? ' open' : ''}>
-      <summary class="process-trace-summary" title="${escapeHtml(fullLabel)}">
-        <span class="process-trace-fold-icon" aria-hidden="true">${ICONS.spark}</span>
-        ${hasRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
-        <span class="process-trace-fold-label">${escapeHtml(fullLabel)}</span>
-        ${ICONS.chevron}
-      </summary>
-      <div class="process-trace-body">
-        ${items.map((x) => x.html).join('')}
-      </div>
-    </details>
-  `;
-}
-
-function renderTurnBlocksWithProcessTraces(displayBlocks, renderBlock, { tracePrefix = 'turn', isTurnActive = false, state = null } = {}) {
-  const segments = [];
-  let processBuffer = [];
-
-  const flushProcessBuffer = () => {
-    if (processBuffer.length === 0) return;
-    segments.push({ type: 'process', items: processBuffer });
-    processBuffer = [];
-  };
-
-  for (const block of displayBlocks) {
-    const html = renderBlock(block);
-    if (!html) continue;
-    if (block.kind === 'thinking' || block.kind === 'activity_group') {
-      processBuffer.push({ block, html });
-    } else {
-      flushProcessBuffer();
-      segments.push({ type: 'other', html });
-    }
-  }
-  flushProcessBuffer();
-
-  const parts = [];
-  let traceIndex = 0;
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    if (seg.type !== 'process') {
-      parts.push(seg.html);
-      continue;
-    }
-
-    const items = seg.items;
-    const isTrailing = i === segments.length - 1;
-    const isLiveTail = isTurnActive && isTrailing;
-    const traceKey = `${tracePrefix}:trace:${traceIndex}`;
-    traceIndex += 1;
-
-    const { thinkingCount } = computeProcessTraceStats(items);
-    if (items.length <= 2 && (thinkingCount < 2 || isLiveTail)) {
-      // Case A: Small trace (or 2-item live tail) stays inline
-      parts.push(`<div class="process-trace">${items.map((x) => x.html).join('')}</div>`);
-    } else if (isLiveTail && items.length >= 3) {
-      // Case B: Live multi-round tail — fold earlier items, keep latest block visible
-      const earlier = items.slice(0, -1);
-      const latest = items[items.length - 1];
-      const foldHtml = renderFoldedProcessTraceHtml(earlier, traceKey, state, { isLivePrefix: true });
-      parts.push(`<div class="process-trace">${foldHtml}${latest.html}</div>`);
-    } else {
-      // Case C: Completed / historical multi-round trace
-      const foldHtml = renderFoldedProcessTraceHtml(items, traceKey, state, { isLivePrefix: false });
-      parts.push(`<div class="process-trace">${foldHtml}</div>`);
-    }
-  }
-
-  return parts.join('');
-}
-
-function renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy = false, prevTurn = null } = {}) {
-  const isTurnActive = turn.status === 'running' || turn.status === 'waiting_approval';
-  const rawBlocks = groupTurnEvents(turn.events || [], activeApprovals, turn.id, isTurnActive);
-  const { plan, displayBlocks } = collapseTurnBlocks(rawBlocks, turn.id, isTurnActive);
-
-  const planHtml = renderPlanProgressHtml(plan, turn.id, isTurnActive, state);
-  const totalActivityGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
-  const codexReady = Boolean(state.codex?.available && !state.codex?.needsLogin);
-  const hasPendingQuestion = activeApprovals.some(
-    (a) => (a.turnId === turn.id || !a.turnId) && (a.kind === 'user_input' || a.kind === 'elicitation')
-  );
-  const canReplyQuickQuestion = codexReady && (
-    (!isTurnActive && !threadBusy)
-    || hasPendingQuestion
-    || Boolean(state.codex?.supportsSteer)
-  );
-  const blocksHtml = renderTurnBlocksWithProcessTraces(displayBlocks, (block) => {
-    if (block.kind === 'text') {
-      return `<div class="event-markdown">${renderMarkdown(block.text)}</div>`;
-    }
-    if (block.kind === 'thinking') {
-      return renderThinkingInlineHtml(block);
-    }
-    if (block.kind === 'approval') {
-      return renderApprovalCardHtml({
-        approvalId: block.approvalId,
-        kind: block.approvalKind,
-        summary: block.summary,
-        detail: block.detail,
-        pending: block.pending,
-        decision: block.decision,
-        answerSummary: block.answerSummary,
-        busy: state.busyApprovals.has(block.approvalId),
-        inDock: false,
-      });
-    }
-    if (block.kind === 'agent_questions') {
-      return renderAgentQuestionsHtml(block.questions, {
-        canReply: canReplyQuickQuestion,
-        isTurnActive,
-        codexReady,
-      });
-    }
-    if (block.kind === 'activity_group') {
-      return renderActivityGroupHtml(block, state, turn, totalActivityGroups);
-    }
-    return '';
-  }, {
-    tracePrefix: `turn:${turn.id}`,
-    isTurnActive,
-    state,
-  });
-
-  const statusTextMap = {
-    running: 'Codex 正在执行...',
-    waiting_approval: hasPendingQuestion ? '等待你回答模型提问...' : '等待用户审批...',
-    completed: '已完成',
-    aborted: '已中止',
-    failed: `失败${turn.error ? `: ${turn.error}` : ''}`,
-  };
-  const statusText = statusTextMap[turn.status] || turn.status;
-  const statusBadgeCls = turn.status === 'failed'
-    ? 'badge-error'
-    : turn.status === 'waiting_approval'
-      ? 'badge-warn'
-      : turn.status === 'completed'
-        ? 'badge-ok'
-        : 'badge-neutral';
-
-  const usage = turn.usage;
-  let inTok = Number(usage?.inputTokens || 0);
-  let outTok = Number(usage?.outputTokens || 0);
-  let cachedTok = Number(usage?.cachedTokens || 0);
-  const prevUsage = prevTurn?.usage;
-  const isDeltaApplied = Boolean(
-    usage?.isCumulative === true &&
-    prevUsage?.isCumulative === true &&
-    inTok >= Number(prevUsage.inputTokens || 0) &&
-    outTok >= Number(prevUsage.outputTokens || 0) &&
-    cachedTok >= Number(prevUsage.cachedTokens || 0)
-  );
-  if (isDeltaApplied) {
-    inTok -= Number(prevUsage.inputTokens || 0);
-    outTok -= Number(prevUsage.outputTokens || 0);
-    cachedTok -= Number(prevUsage.cachedTokens || 0);
-  }
-  const totalTokens = isDeltaApplied
-    ? (inTok + outTok)
-    : (Number(usage?.totalTokens || 0) || (inTok + outTok));
-  const cacheRate = computeCacheHitRate(inTok, cachedTok);
-  const cacheHitLabel = formatCacheHitRate(inTok, cachedTok);
-  const tokenBreakdownTitle = usage
-    ? `输入 ${formatCount(inTok)} / 输出 ${formatCount(outTok)}${cachedTok > 0 ? ` / 缓存 ${formatCount(cachedTok)}` : ''}${cacheHitLabel ? `（缓存命中率 ${cacheHitLabel}）` : ''}`
-    : '';
-  const usageHtml = usage && turn.status === 'failed'
-    ? `<span class="turn-usage-badge" title="${escapeHtml(tokenBreakdownTitle || 'Token 用量')}">in ${formatCount(inTok)} / out ${formatCount(outTok)}${cachedTok ? ` / cached ${formatCount(cachedTok)}` : ''}</span>`
-    : '';
-
-  const isTerminalForFooter = turn.status === 'completed' || turn.status === 'aborted';
-  const replyText = isTerminalForFooter ? extractTurnReplyText(turn) : '';
-  const turnDurationMs = isTerminalForFooter && turn.finishedAt && turn.startedAt && turn.finishedAt > turn.startedAt
-    ? turn.finishedAt - turn.startedAt
-    : 0;
-  const turnDurationLabel = turnDurationMs > 0 ? formatWorkDuration(turnDurationMs) : '';
-  const activeThread = getActiveThread(state);
-  const modelLabel = isTerminalForFooter ? getModelShortLabel(turn.model || activeThread?.model, state) : '';
-  const showAssistantFooter = isTerminalForFooter && (replyText.length > 0 || turnDurationMs > 0 || totalTokens > 0);
-  const assistantFooterMetaParts = [];
-  if (modelLabel) {
-    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item turn-footer-model">${escapeHtml(modelLabel)}</span>`);
-  }
-  if (turnDurationLabel) {
-    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item">${escapeHtml(turnDurationLabel)}</span>`);
-  }
-  if (cacheHitLabel) {
-    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item turn-footer-cache${cacheRate >= 70 ? ' is-good' : ''}" title="${escapeHtml(`缓存命中 ${formatCount(cachedTok)} / 总输入 ${formatCount(inTok)}`)}">缓存 ${escapeHtml(cacheHitLabel)}</span>`);
-  }
-  if (inTok > 0 || outTok > 0) {
-    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item" title="${escapeHtml(tokenBreakdownTitle)}">输入 ${formatCompactNumber(inTok)} / 输出 ${formatCompactNumber(outTok)}</span>`);
-  } else if (totalTokens > 0) {
-    assistantFooterMetaParts.push(`<span class="turn-footer-meta-item" title="${escapeHtml(tokenBreakdownTitle)}">${formatCompactNumber(totalTokens)} tokens</span>`);
-  }
-  const turnCompleteLineHtml = turn.status === 'completed' && replyText.length > 0
-    ? '<div class="turn-complete-line" aria-hidden="true"></div>'
-    : '';
-  const assistantFooterHtml = showAssistantFooter
-    ? `${turnCompleteLineHtml}<div class="assistant-turn-footer">
-        ${replyText.length > 0
-          ? `<button type="button" class="turn-footer-btn" data-action="copy-turn-reply" data-turn-id="${escapeHtml(turn.id)}" title="复制本轮完整回复">${ICONS.copy}<span>复制</span></button>`
-          : '<span></span>'}
-        ${assistantFooterMetaParts.length > 0
-          ? `<div class="turn-footer-meta">${assistantFooterMetaParts.join('<span class="turn-footer-sep" aria-hidden="true">·</span>')}</div>`
-          : ''}
-      </div>`
-    : '';
-
-  const showStatusBadge = turn.status !== 'completed';
-  const showFooter = showStatusBadge || Boolean(usageHtml);
-
-  const turnAttachments = Array.isArray(turn.attachments) ? turn.attachments : [];
-  const attachmentsHtml = turnAttachments.length > 0
-    ? `<div class="user-attachments">
-        ${turnAttachments.map((att) => `
-          <button type="button" class="user-attachment-pill"${att.isImage ? '' : ` data-open-file="${escapeHtml(att.path)}"`} data-copy-path="${escapeHtml(att.path)}" title="${att.isImage ? `点击复制路径: ${escapeHtml(att.path)}` : `点击打开或预览源码: ${escapeHtml(att.path)}（右键/Shift+点击复制路径）`}">
-            ${att.isImage ? ICONS.image : ICONS.file}
-            <span>${escapeHtml(att.name)}</span>
-          </button>
-        `).join('')}
-      </div>`
-    : '';
-
-  const actionDisabled = threadBusy ? ' disabled' : '';
-  const revertTitle = threadBusy
-    ? '当前回合执行中，请等待完成或中止后再回退'
-    : '回退到此位置之前（撤销本轮及之后的对话）';
-  const forkTitle = threadBusy
-    ? '当前回合执行中，请等待完成或中止后再创建分支'
-    : '从此位置创建持久化分支（保留到此轮对话）';
-  const editTitle = threadBusy
-    ? '当前回合执行中，请等待完成或中止后再编辑'
-    : '回退到此位置并放回输入框重新编辑';
-
-  return `
-    ${turn.prompt || attachmentsHtml
-      ? `<div class="user-msg-group">
-          <div class="user-msg-card">
-            <div class="user-msg-body">${attachmentsHtml}${turn.prompt ? `<p class="user-prompt-text">${escapeHtml(turn.prompt)}</p>` : ''}</div>
-          </div>
-          <div class="user-msg-actions">
-            ${turn.startedAt ? `<span class="user-msg-time" title="${escapeHtml(formatFullDateTime(turn.startedAt))}">${escapeHtml(formatRelativeTime(turn.startedAt))}</span>` : ''}
-            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="copy-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="复制指令">${ICONS.copy}</button>` : ''}
-            <button type="button" class="user-msg-action-btn" data-action="ask-revert-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(revertTitle)}"${actionDisabled}>${ICONS.unarchive}</button>
-            <button type="button" class="user-msg-action-btn" data-action="fork-from-turn" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(forkTitle)}"${actionDisabled}>${ICONS.branch}</button>
-            ${turn.prompt ? `<button type="button" class="user-msg-action-btn" data-action="edit-turn-prompt" data-turn-id="${escapeHtml(turn.id)}" title="${escapeHtml(editTitle)}"${actionDisabled}>${ICONS.edit}</button>` : ''}
-          </div>
-        </div>`
-      : ''}
-    <div class="turn-assistant-stream">
-      ${planHtml}
-      ${blocksHtml || (isTurnActive ? '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在等待 Codex 响应...</span></div>' : '')}
-    </div>
-    ${assistantFooterHtml}
-    ${showFooter
-      ? `<div class="turn-footer ${turn.status === 'completed' ? 'is-quiet' : ''}">
-          ${showStatusBadge ? `<span class="badge ${statusBadgeCls}">${escapeHtml(statusText)}</span>` : '<span></span>'}
-          ${usageHtml}
-        </div>`
-      : ''}
-  `;
-}
-
-function renderAgentQuestionsHtml(questions, options = {}) {
-  if (!Array.isArray(questions) || questions.length === 0) return '';
-  const optsObj = typeof options === 'boolean'
-    ? { canReply: !options, isTurnActive: options, codexReady: true }
-    : (options || {});
-  const canReply = optsObj.canReply !== false;
-  const isTurnActive = Boolean(optsObj.isTurnActive);
-  const codexReady = optsObj.codexReady !== false;
-  const disabledAttr = canReply ? '' : ' disabled';
-  const chipTitle = !codexReady
-    ? 'Codex CLI 尚未就绪'
-    : !canReply
-      ? '当前模式不支持运行中快捷回复，请等待执行完成'
-      : isTurnActive
-        ? '点击立即向当前任务发送该回复'
-        : '点击发送该回复';
-  return `
-    <div class="agent-questions-card">
-      <div class="agent-questions-title">快捷回复</div>
-      ${questions.map((q) => {
-        const opts = Array.isArray(q.options) ? q.options : [];
-        return `
-          <div class="agent-question-row">
-            <div class="agent-question-prompt">${escapeHtml(q.title)}</div>
-            ${opts.length > 0
-              ? `<div class="agent-question-chips">
-                  ${opts.map((opt) => `
-                    <button
-                      type="button"
-                      class="chip-btn"
-                      data-action="answer-quick-question"
-                      data-answer="${escapeHtml(opt)}"
-                      title="${escapeHtml(chipTitle)}"
-                      ${disabledAttr}
-                    >${escapeHtml(opt)}</button>
-                  `).join('')}
-                </div>`
-              : ''}
-          </div>
-        `;
-      }).join('')}
-    </div>
-  `;
-}
-
-function renderUserInputCardHtml({ approvalId, summary, detail, pending, decision, answerSummary, busy, inDock }) {
-  const questions = Array.isArray(detail?.questions) ? detail.questions : [];
-  if (!pending) {
-    const resolvedLabel = decision === 'allow' ? '已回答' : decision === 'deny' ? '已跳过' : '已结束';
-    const resolvedCls = decision === 'allow' ? 'badge-ok' : 'badge-neutral';
-    return `
-      <div class="approval-card question-card is-resolved">
-        <div class="approval-head">
-          <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(formatSingleLineSummary(summary, 160))}</span>
-          <span class="badge ${resolvedCls}">${resolvedLabel}</span>
-        </div>
-        ${answerSummary ? `<div class="question-resolved-answer">${escapeHtml(answerSummary)}</div>` : ''}
-      </div>
-    `;
-  }
-
-  if (!inDock) {
-    return `
-      <div class="approval-card question-card is-pending-inline">
-        <div class="approval-head">
-          <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(formatSingleLineSummary(summary, 160))}</span>
-          <span class="badge badge-warn">模型提问 · 请在下方作答</span>
-        </div>
-        ${questions.length > 0
-          ? `<div class="question-inline-preview">${questions.map((q) => escapeHtml(q.question || q.header)).filter(Boolean).join(' / ')}</div>`
-          : ''}
-      </div>
-    `;
-  }
-
-  const draft = getOrCreateInputDraft(approvalId);
-  const disabledAttr = busy ? ' disabled' : '';
-
-  const questionsHtml = questions.map((q, idx) => {
-    const entry = draft.answers[q.id] || { selected: '', custom: '' };
-    const options = Array.isArray(q.options) && q.options.length > 0 ? q.options : null;
-    const showInput = !options || q.isOther || Boolean(entry.custom);
-    const inputType = q.isSecret ? 'password' : 'text';
-    return `
-      <div class="question-item" data-question-id="${escapeHtml(q.id)}">
-        <div class="question-item-head">
-          ${q.header ? `<span class="question-header-pill">${escapeHtml(q.header)}</span>` : `<span class="question-header-pill">问题 ${idx + 1}</span>`}
-          <span class="question-item-text">${escapeHtml(q.question)}</span>
-        </div>
-        ${options
-          ? `<div class="question-option-list">
-              ${options.map((opt) => {
-                const isSelected = entry.selected === opt.label && !entry.custom;
-                return `
-                  <button
-                    type="button"
-                    class="question-option-btn ${isSelected ? 'is-selected' : ''}"
-                    data-action="select-question-option"
-                    data-approval-id="${escapeHtml(approvalId)}"
-                    data-question-id="${escapeHtml(q.id)}"
-                    data-option-label="${escapeHtml(opt.label)}"
-                    ${disabledAttr}
-                  >
-                    <span class="question-option-label">${escapeHtml(opt.label)}</span>
-                    ${opt.description ? `<span class="question-option-desc">${escapeHtml(opt.description)}</span>` : ''}
-                  </button>
-                `;
-              }).join('')}
-            </div>`
-          : ''}
-        ${showInput
-          ? `<input
-              type="${inputType}"
-              class="text-input question-input"
-              data-question-input="1"
-              data-approval-id="${escapeHtml(approvalId)}"
-              data-question-id="${escapeHtml(q.id)}"
-              value="${escapeHtml(entry.custom || '')}"
-              placeholder="${options ? '或输入自定义回答...' : '请输入你的回答...'}"
-              ${disabledAttr}
-            />`
-          : ''}
-      </div>
-    `;
-  }).join('');
-
-  return `
-    <div class="approval-card question-card" data-question-card-id="${escapeHtml(approvalId)}">
-      <div class="approval-head">
-        <span class="approval-summary">${escapeHtml(formatSingleLineSummary(summary || 'Codex 需要你的回答', 180))}</span>
-        <span class="badge badge-warn">等待回答</span>
-      </div>
-      <div class="question-list">${questionsHtml || '<div class="question-inline-preview">请直接在下方输入框输入你的回答并按 Enter 提交</div>'}</div>
-      <div class="approval-actions">
-        <button type="button" class="btn btn-primary btn-xs" data-action="submit-user-input" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>提交回答</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-action="cancel-user-input" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>跳过</button>
-      </div>
-    </div>
-  `;
-}
-
-function renderElicitationCardHtml({ approvalId, summary, detail, pending, decision, answerSummary, busy, inDock }) {
-  const mode = detail?.mode || 'form';
-  if (!pending) {
-    const resolvedLabel = decision === 'allow' ? '已提交' : decision === 'deny' ? '已拒绝' : '已结束';
-    const resolvedCls = decision === 'allow' ? 'badge-ok' : 'badge-neutral';
-    return `
-      <div class="approval-card question-card is-resolved">
-        <div class="approval-head">
-          <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(formatSingleLineSummary(summary, 160))}</span>
-          <span class="badge ${resolvedCls}">${resolvedLabel}</span>
-        </div>
-        ${answerSummary ? `<div class="question-resolved-answer">${escapeHtml(answerSummary)}</div>` : ''}
-      </div>
-    `;
-  }
-
-  if (!inDock) {
-    return `
-      <div class="approval-card question-card is-pending-inline">
-        <div class="approval-head">
-          <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(formatSingleLineSummary(summary, 160))}</span>
-          <span class="badge badge-warn">MCP 提问 · 请在下方作答</span>
-        </div>
-      </div>
-    `;
-  }
-
-  const draft = getOrCreateInputDraft(approvalId);
-  const disabledAttr = busy ? ' disabled' : '';
-
-  if (mode === 'url') {
-    const href = safeExternalUrl(detail?.url);
-    return `
-      <div class="approval-card question-card" data-elicitation-card-id="${escapeHtml(approvalId)}">
-        <div class="approval-head">
-          <span class="approval-summary">${escapeHtml(formatSingleLineSummary(summary, 180))}</span>
-          <span class="badge badge-warn">外部授权确认</span>
-        </div>
-        ${href ? `<a class="md-link elicitation-url" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(href)}</a>` : ''}
-        <div class="approval-actions">
-          <button type="button" class="btn btn-primary btn-xs" data-action="submit-elicitation" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>确认继续</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="cancel-elicitation" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>取消</button>
-        </div>
-      </div>
-    `;
-  }
-
-  const schema = detail?.requestedSchema;
-  const props = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object'
-    ? schema.properties
-    : null;
-  const required = Array.isArray(schema?.required) ? schema.required : [];
-
-  const fieldsHtml = props && Object.keys(props).length > 0
-    ? Object.entries(props).map(([key, propSchema]) => {
-        const label = propSchema?.title || key;
-        const isReq = required.includes(key);
-        const type = propSchema?.type;
-        const val = draft.form[key] ?? propSchema?.default ?? '';
-        if (type === 'boolean') {
-          return `
-            <label class="elicitation-check">
-              <input
-                type="checkbox"
-                data-elicitation-input="1"
-                data-approval-id="${escapeHtml(approvalId)}"
-                data-field-key="${escapeHtml(key)}"
-                ${val ? 'checked' : ''}
-                ${disabledAttr}
-              />
-              <span>${escapeHtml(label)}${isReq ? ' *' : ''}</span>
-            </label>
-          `;
-        }
-        return `
-          <div class="form-field">
-            <label>${escapeHtml(label)}${isReq ? ' *' : ''}</label>
-            <input
-              type="${type === 'number' || type === 'integer' ? 'number' : 'text'}"
-              class="text-input question-input"
-              data-elicitation-input="1"
-              data-approval-id="${escapeHtml(approvalId)}"
-              data-field-key="${escapeHtml(key)}"
-              value="${escapeHtml(String(val))}"
-              placeholder="${escapeHtml(propSchema?.description || '')}"
-              ${disabledAttr}
-            />
-          </div>
-        `;
-      }).join('')
-    : `
-      <input
-        type="text"
-        class="text-input question-input"
-        data-elicitation-input="1"
-        data-approval-id="${escapeHtml(approvalId)}"
-        data-field-key="__raw"
-        value="${escapeHtml(String(draft.form.__raw || ''))}"
-        placeholder="输入文本或 JSON 回答..."
-        ${disabledAttr}
-      />
-    `;
-
-  return `
-    <div class="approval-card question-card" data-elicitation-card-id="${escapeHtml(approvalId)}">
-      <div class="approval-head">
-        <span class="approval-summary">${escapeHtml(formatSingleLineSummary(summary, 180))}</span>
-        <span class="badge badge-warn">MCP 表单输入</span>
-      </div>
-      <div class="elicitation-form">${fieldsHtml}</div>
-      <div class="approval-actions">
-        <button type="button" class="btn btn-primary btn-xs" data-action="submit-elicitation" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>提交</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-action="cancel-elicitation" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>拒绝</button>
-      </div>
-    </div>
-  `;
-}
-
-function renderApprovalCardHtml({ approvalId, kind, summary, detail, pending, decision, answerSummary = '', busy, inDock = false }) {
-  if (kind === 'user_input') {
-    return renderUserInputCardHtml({ approvalId, summary, detail, pending, decision, answerSummary, busy, inDock });
-  }
-  if (kind === 'elicitation') {
-    return renderElicitationCardHtml({ approvalId, summary, detail, pending, decision, answerSummary, busy, inDock });
-  }
-
-  const kindLabel = kind === 'network' ? '网络权限' : kind === 'file_write' ? '文件写入' : '命令执行';
-  const detailText = formatDetailJson(detail);
-  const compactSummary = formatSingleLineSummary(summary, 180);
-  const isTruncated = String(summary || '').length > 180 || String(summary || '').includes('\n');
-
-  if (!pending) {
-    const resolvedLabel = decision === 'allow' ? '已允许' : decision === 'deny' ? '已拒绝' : '已结束';
-    const resolvedCls = decision === 'allow' ? 'badge-ok' : decision === 'deny' ? 'badge-error' : 'badge-neutral';
-    return `
-      <div class="approval-card is-resolved">
-        <div class="approval-head">
-          <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(compactSummary)}</span>
-          <span class="badge ${resolvedCls}">${resolvedLabel}</span>
-        </div>
-        ${isTruncated
-          ? `<details class="approval-resolved-detail">
-              <summary>查看完整内容</summary>
-              <pre class="approval-detail">${escapeHtml(summary)}</pre>
-            </details>`
-          : ''}
-      </div>
-    `;
-  }
-
-  const disabledAttr = busy ? ' disabled' : '';
-  return `
-    <div class="approval-card">
-      <div class="approval-head">
-        <span class="approval-summary" title="${escapeHtml(summary)}">${escapeHtml(compactSummary)}</span>
-        <span class="badge badge-warn">${escapeHtml(kindLabel)} · 待审批</span>
-      </div>
-      ${detailText ? `<pre class="approval-detail">${escapeHtml(detailText)}</pre>` : ''}
-      <div class="approval-actions">
-        <button type="button" class="btn btn-success btn-xs" data-action="approve-allow" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>允许 (Allow)</button>
-        <button type="button" class="btn btn-danger btn-xs" data-action="approve-deny" data-approval-id="${escapeHtml(approvalId)}"${disabledAttr}>拒绝 (Deny)</button>
-      </div>
-    </div>
-  `;
-}
-
 function renderStickyApprovals(state) {
   const pending = getActivePendingApprovals(state);
   const sig = JSON.stringify(pending.map((a) => [a.approvalId, a.kind, state.busyApprovals.has(a.approvalId)]));
@@ -5360,74 +3736,10 @@ function renderStickyApprovals(state) {
       decision: null,
       busy: state.busyApprovals.has(a.approvalId),
       inDock: true,
+      draft: getOrCreateInputDraft(a.approvalId),
     }))
     .join('');
   syncChatStageEmptyState(state);
-}
-
-function renderPopoverMenuItems(dropdownId, items, selectedValue) {
-  return items.map((item) => {
-    const active = item.value === selectedValue;
-    const disabled = Boolean(item.disabled);
-    const itemTitle = item.title || item.desc || item.label || '';
-    return `
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked="${active ? 'true' : 'false'}"
-        class="popover-item ${active ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''}"
-        ${disabled ? 'disabled' : ''}
-        data-action="select-dropdown-item"
-        data-dropdown="${escapeHtml(dropdownId)}"
-        data-value="${escapeHtml(item.value)}"
-        title="${escapeHtml(itemTitle)}"
-      >
-        <div class="popover-item-text">
-          <span class="popover-item-label">${escapeHtml(item.label)}</span>
-          ${item.desc ? `<span class="popover-item-desc">${escapeHtml(item.desc)}</span>` : ''}
-        </div>
-        <span class="popover-item-check">${active ? ICONS.check : ''}</span>
-      </button>
-    `;
-  }).join('');
-}
-
-function renderPopoverDropdown({ id, label, title, icon = '', items = [], sections = null, selectedValue = '', isOpen, align = 'left' }) {
-  const isSectioned = Array.isArray(sections) && sections.length > 0;
-  const menuBody = isSectioned
-    ? sections.map((sec, idx) => `
-        ${idx > 0 ? '<div class="popover-divider" role="separator"></div>' : ''}
-        ${sec.title ? `<div class="popover-section-label">${escapeHtml(sec.title)}</div>` : ''}
-        ${renderPopoverMenuItems(sec.dropdown || id, sec.items || [], sec.selectedValue ?? selectedValue)}
-      `).join('')
-    : renderPopoverMenuItems(id, items, selectedValue);
-
-  const menuHtml = isOpen
-    ? `
-      <div class="popover-menu ${align === 'right' ? 'is-align-right' : ''} ${isSectioned ? 'is-sectioned' : ''}" role="menu">
-        ${menuBody}
-      </div>
-    `
-    : '';
-
-  return `
-    <div class="pill-select-wrap ${isOpen ? 'is-open' : ''}">
-      <button
-        type="button"
-        class="pill-select-trigger ${isOpen ? 'is-open' : ''}"
-        data-action="toggle-dropdown"
-        data-dropdown="${escapeHtml(id)}"
-        aria-haspopup="menu"
-        aria-expanded="${isOpen ? 'true' : 'false'}"
-        title="${escapeHtml(title)}"
-      >
-        ${icon}
-        <span class="pill-select-label">${escapeHtml(label)}</span>
-        ${ICONS.chevronDown}
-      </button>
-      ${menuHtml}
-    </div>
-  `;
 }
 
 function renderComposerContextStrip(state) {
@@ -5464,88 +3776,17 @@ function renderComposerContextStrip(state) {
   if (sig === lastSig.composerContext) return;
   lastSig.composerContext = sig;
 
-  let projectCtrlHtml = '';
-  if (!thread && state.projects.length > 0) {
-    const projectItems = state.projects.map((p) => ({
-      value: p.id,
-      label: p.name,
-      desc: p.rootPath,
-    }));
-    projectCtrlHtml = renderPopoverDropdown({
-      id: 'project',
-      label: project?.name || '选择项目',
-      title: project?.rootPath || '切换当前项目',
-      icon: ICONS.folder,
-      items: projectItems,
-      selectedValue: project?.id || '',
-      isOpen: state.openDropdown === 'project',
-    });
-  } else if (thread && project) {
-    const cwdPath = thread.cwd || project.rootPath || '';
-    projectCtrlHtml = `<span class="composer-ctx-chip" title="${escapeHtml(cwdPath)}">${ICONS.folder}<span>${escapeHtml(project.name)}</span></span>`;
-  } else if (state.projects.length === 0) {
-    projectCtrlHtml = `<button type="button" class="pill-toggle-btn" data-action="open-add-project">${ICONS.folder}<span>添加项目</span></button>`;
-  }
-
-  let worktreeCtrlHtml = '';
-  if (!thread && wt.allowed) {
-    const active = state.draft.workspaceMode === 'worktree';
-    worktreeCtrlHtml = `
-      <button
-        type="button"
-        class="pill-toggle-btn ${active ? 'is-active' : ''}"
-        data-action="toggle-worktree-pill"
-        title="${escapeHtml(wt.reason)}"
-        aria-pressed="${active ? 'true' : 'false'}"
-      >
-        ${ICONS.branch}
-        <span>Worktree</span>
-      </button>
-    `;
-  } else if (thread && thread.workspaceMode === 'worktree' && thread.worktreeBranch) {
-    worktreeCtrlHtml = `<span class="badge badge-worktree" title="当前对话运行于独立 Worktree">${escapeHtml(thread.worktreeBranch)}</span>`;
-  }
-
-  let meterHtml = '';
-  if (thread && (cw > 0 || totalTokens > 0)) {
-    const levelCls = cwPct > 90 ? 'is-danger' : cwPct > 75 ? 'is-high' : '';
-    const meterText = cw > 0
-      ? `上下文 ${formatCompactNumber(usedForCw)} · ${cwPct}%`
-      : `Token ${formatCompactNumber(totalTokens)}`;
-    const meterTipBase = cw > 0
-      ? `上下文窗口 ${formatCompactNumber(usedForCw)} / ${formatCompactNumber(cw)} (${cwPct}%)`
-      : `累计 Token ${totalTokens}`;
-    const meterTip = cacheHitLabel ? `${meterTipBase} · 缓存命中率 ${cacheHitLabel}` : meterTipBase;
-    meterHtml = `
-      <span class="composer-ctx-meter ${levelCls}" title="${escapeHtml(meterTip)}">
-        ${cw > 0 ? `<span class="composer-ctx-track"><span class="composer-ctx-fill ${levelCls}" style="width:${cwPct}%"></span></span>` : ''}
-        <span>${escapeHtml(meterText)}</span>
-      </span>
-    `;
-  }
-
-  els.composerContextStrip.innerHTML = `
-    <div class="composer-ctx-left">${projectCtrlHtml}${worktreeCtrlHtml}</div>
-    <div class="composer-ctx-right">${meterHtml}</div>
-  `;
+  els.composerContextStrip.innerHTML = renderComposerContextStripHtml(state);
 }
 
 function renderComposerControls(state) {
   const thread = getActiveThread(state);
-  const project = getActiveProject(state);
   const currentModel = thread ? (thread.model || 'default') : (state.draft.model || 'default');
   const currentEffort = thread ? (thread.reasoningEffort || '') : (state.draft.reasoningEffort || '');
   const currentServiceTier = thread ? (thread.serviceTier || '') : (state.draft.serviceTier || '');
   const currentReviewer = thread ? (thread.approvalsReviewer || '') : (state.draft.approvalsReviewer || '');
   const currentPermission = thread ? (thread.permissionMode || 'supervised') : (state.draft.permissionMode || 'supervised');
-  const effortOptions = getReasoningEffortOptionsForModel(state, currentModel);
-  const serviceTiers = getServiceTiersForModel(state, currentModel);
-  const effectiveDefaultSlug = getEffectiveDefaultModelSlug(state);
-  const effectiveDefaultEffort = getEffectiveDefaultReasoningEffort(state, currentModel);
-  const effectiveDefaultTier = getEffectiveDefaultServiceTier(state, currentModel);
-  const effectiveDefaultReviewer = getEffectiveDefaultApprovalsReviewer(state);
   const codexMode = state.codex?.mode || '';
-  const wt = canUseWorktree(project);
 
   const sig = JSON.stringify({
     threadId: thread?.id || null,
@@ -5576,234 +3817,7 @@ function renderComposerControls(state) {
   if (sig === lastSig.controls) return;
   lastSig.controls = sig;
 
-  const defaultModelObj = (effectiveDefaultSlug
-    ? state.models.find((m) => (m.model || m.id) === effectiveDefaultSlug)
-    : null)
-    || state.models.find((m) => m.isDefault)
-    || state.models[0]
-    || null;
-  const selectedModelRecord = currentModel === 'default'
-    ? defaultModelObj
-    : (state.models.find((m) => (m.model || m.id) === currentModel) || defaultModelObj);
-
-  const defaultModelDisplay = defaultModelObj?.displayName || defaultModelObj?.model || effectiveDefaultSlug || 'CLI 默认';
-  const cfgModelRaw = state.cliSettings?.config?.model || '';
-  const modelItems = [
-    {
-      value: 'default',
-      label: `默认 (${defaultModelDisplay})`,
-      desc: cfgModelRaw
-        ? `跟随 Codex CLI 配置 · ${cfgModelRaw}`
-        : (defaultModelObj ? `系统默认 · ${defaultModelObj.model}` : '跟随 ~/.codex 默认配置'),
-    },
-    ...state.models.map((m) => {
-      const val = m.model || m.id;
-      return {
-        value: val,
-        label: m.displayName || val,
-        desc: m.displayName && m.displayName !== val ? val : (m.description || ''),
-      };
-    }),
-  ];
-  const modelTriggerLabel = currentModel === 'default'
-    ? `默认 · ${defaultModelDisplay}`
-    : (selectedModelRecord?.displayName || currentModel);
-
-  const defaultEffDisplay = effectiveDefaultEffort || 'auto';
-  const effortItems = [
-    {
-      value: '',
-      label: `默认 (${defaultEffDisplay})`,
-      desc: state.cliSettings?.config?.modelReasoningEffort
-        ? `跟随 Codex CLI 配置 (model_reasoning_effort = ${defaultEffDisplay})`
-        : '使用所选模型的默认推理强度',
-    },
-    ...effortOptions.map((opt) => ({
-      value: opt.effort,
-      label: formatEffortLabel(opt.effort),
-      desc: opt.description || '',
-      title: opt.description || formatEffortLabel(opt.effort),
-    })),
-  ];
-  if (currentEffort && !effortOptions.some((o) => o.effort === currentEffort)) {
-    effortItems.push({
-      value: currentEffort,
-      label: formatEffortLabel(currentEffort),
-      desc: '当前会话自定义值',
-    });
-  }
-  const effortTriggerLabel = currentEffort
-    ? formatEffortLabel(currentEffort).replace(/\s*\([^)]+\)/, '')
-    : `推理 · ${defaultEffDisplay}`;
-
-  // Dynamic Service Tier control: one-click Fast pill when single tier, dropdown when multiple
-  let serviceTierCtrlHtml = '';
-  if (serviceTiers.length === 1) {
-    const tier = serviceTiers[0];
-    const isFastActive = currentServiceTier === tier.id || (!currentServiceTier && effectiveDefaultTier === tier.id);
-    const tierName = tier.name || 'Fast';
-    const fastTitle = tier.description
-      ? `${tierName} — ${tier.description}（点击一键切换）`
-      : `${tierName} 加速档位（点击一键切换）`;
-    serviceTierCtrlHtml = `
-      <button
-        type="button"
-        class="pill-toggle-btn pill-fast-btn ${isFastActive ? 'is-active' : ''}"
-        data-action="toggle-fast-tier"
-        data-tier-id="${escapeHtml(tier.id)}"
-        aria-pressed="${isFastActive ? 'true' : 'false'}"
-        title="${escapeHtml(fastTitle)}"
-      >
-        ${ICONS.bolt}
-        <span>${escapeHtml(tierName)}</span>
-      </button>
-    `;
-  } else if (serviceTiers.length > 1) {
-    const tierById = new Map(serviceTiers.map((t) => [t.id, t]));
-    const defaultTierLabel = effectiveDefaultTier
-      ? (tierById.get(effectiveDefaultTier)?.name || effectiveDefaultTier)
-      : '标准';
-    const tierItems = [
-      {
-        value: '',
-        label: `默认 (${defaultTierLabel})`,
-        desc: state.cliSettings?.config?.serviceTier
-          ? `跟随 Codex CLI 配置 (${state.cliSettings.config.serviceTier})`
-          : '使用模型默认速率档位',
-      },
-    ];
-    if (!tierById.has('default')) {
-      tierItems.push({
-        value: 'default',
-        label: '标准 (default)',
-        desc: '标准请求速率与额度消耗',
-      });
-    }
-    for (const tier of serviceTiers) {
-      tierItems.push({
-        value: tier.id,
-        label: tier.name === tier.id ? tier.id : `${tier.name} (${tier.id})`,
-        desc: tier.description || '',
-        title: tier.description ? `${tier.name} — ${tier.description}` : tier.name,
-      });
-    }
-    if (currentServiceTier && currentServiceTier !== 'default' && !tierById.has(currentServiceTier)) {
-      tierItems.push({
-        value: currentServiceTier,
-        label: currentServiceTier,
-        desc: '当前会话自定义速率档位',
-      });
-    }
-    const tierTriggerLabel = currentServiceTier
-      ? `速率 · ${currentServiceTier === 'default' ? '标准' : (tierById.get(currentServiceTier)?.name || currentServiceTier)}`
-      : `速率 · ${defaultTierLabel}`;
-    serviceTierCtrlHtml = renderPopoverDropdown({
-      id: 'serviceTier',
-      label: tierTriggerLabel,
-      title: '切换模型速率档位 (service_tier)',
-      items: tierItems,
-      selectedValue: currentServiceTier,
-      isOpen: state.openDropdown === 'serviceTier',
-    });
-  }
-
-  // Merged Permission & Approvals Reviewer popover
-  const permObj = PERMISSION_MODES.find((p) => p.value === currentPermission) || PERMISSION_MODES[0];
-  const permissionItems = PERMISSION_MODES.map((pm) => {
-    const status = getPermissionProfileStatus(state, pm.value);
-    const disallowed = !status.allowed;
-    return {
-      value: pm.value,
-      label: disallowed ? `${pm.label}（策略禁用）` : pm.label,
-      desc: disallowed
-        ? (status.description || '当前 Codex CLI 策略禁止使用该权限档案')
-        : (status.description || pm.desc || ''),
-      disabled: disallowed,
-    };
-  });
-
-  const permissionSections = [
-    {
-      title: '执行权限',
-      dropdown: 'permission',
-      selectedValue: currentPermission,
-      items: permissionItems,
-    },
-  ];
-  let permTriggerLabel = permObj.shortLabel || permObj.label;
-  let permTriggerTitle = permObj.desc || permObj.label;
-
-  if (codexMode === 'app-server') {
-    const reviewerLabels = {
-      user: '手动审批',
-      auto_review: '自动审查',
-      guardian_subagent: '守护代理',
-    };
-    const reviewerSuffixes = {
-      auto_review: '自动',
-      guardian_subagent: '守护',
-    };
-    const effectiveActiveReviewer = currentReviewer || effectiveDefaultReviewer || 'user';
-    const reviewerItems = [
-      {
-        value: '',
-        label: `默认 (${effectiveDefaultReviewer || 'user'})`,
-        desc: effectiveDefaultReviewer
-          ? `跟随 Codex CLI 配置 (${effectiveDefaultReviewer})`
-          : '跟随 Codex CLI 默认审批审查方式',
-      },
-      { value: 'user', label: '手动审批 (user)', desc: '命令与文件变更由你亲自确认' },
-      { value: 'auto_review', label: '自动审查 (auto_review)', desc: '由 Codex 自动评估风险并放行安全操作' },
-      { value: 'guardian_subagent', label: '守护代理 (guardian_subagent)', desc: '由独立审查子代理判断审批请求' },
-    ];
-    if (currentReviewer && !reviewerLabels[currentReviewer]) {
-      reviewerItems.push({ value: currentReviewer, label: currentReviewer, desc: '当前会话自定义值' });
-    }
-    permissionSections.push({
-      title: '审批审查方式',
-      dropdown: 'approvalsReviewer',
-      selectedValue: currentReviewer,
-      items: reviewerItems,
-    });
-    const suffix = reviewerSuffixes[effectiveActiveReviewer] || '';
-    if (suffix) {
-      permTriggerLabel = `${permTriggerLabel} · ${suffix}`;
-    }
-    permTriggerTitle = `${permObj.label}（${permObj.desc || ''}）· 审批审查：${reviewerLabels[effectiveActiveReviewer] || effectiveActiveReviewer}`;
-  }
-
-  els.composerControls.innerHTML = `
-    <button type="button" class="pill-toggle-btn" data-action="pick-attachments" title="导入本地文件或图片到对话（也可直接粘贴截图、拖入文件或输入 @ 引用）">
-      ${ICONS.paperclip}
-      <span>文件</span>
-    </button>
-    ${renderPopoverDropdown({
-      id: 'model',
-      label: modelTriggerLabel,
-      title: `当前模型: ${modelTriggerLabel}`,
-      items: modelItems,
-      selectedValue: currentModel,
-      isOpen: state.openDropdown === 'model',
-    })}
-    ${renderPopoverDropdown({
-      id: 'effort',
-      label: effortTriggerLabel,
-      title: '切换推理深度',
-      items: effortItems,
-      selectedValue: currentEffort,
-      isOpen: state.openDropdown === 'effort',
-    })}
-    ${serviceTierCtrlHtml}
-    ${renderPopoverDropdown({
-      id: 'permission',
-      label: permTriggerLabel,
-      title: permTriggerTitle,
-      sections: permissionSections,
-      selectedValue: currentPermission,
-      isOpen: state.openDropdown === 'permission',
-      align: 'right',
-    })}
-  `;
+  els.composerControls.innerHTML = renderComposerControlsHtml(state);
 }
 
 function renderComposerQueueTray(state) {
@@ -5817,37 +3831,14 @@ function renderComposerQueueTray(state) {
   if (sig === lastSig.queueTray) return;
   lastSig.queueTray = sig;
 
-  if (queue.length === 0) {
+  const html = renderComposerQueueTrayHtml(state);
+  if (!html) {
     els.composerQueueTray.classList.add('hidden');
     els.composerQueueTray.innerHTML = '';
     return;
   }
-
   els.composerQueueTray.classList.remove('hidden');
-  els.composerQueueTray.innerHTML = `
-    <div class="queue-tray-head">
-      <span class="queue-tray-title">待执行队列 (${queue.length})</span>
-      <span class="queue-tray-hint">当前轮完成后自动发送</span>
-    </div>
-    <div class="queue-tray-list">
-      ${queue.map((item, idx) => {
-        const preview = String(item.prompt || '').replace(/\s+/g, ' ').trim() || '(仅附件)';
-        const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
-        return `
-          <div class="queue-item-row" data-queue-id="${escapeHtml(item.id)}">
-            <span class="queue-item-idx">#${idx + 1}</span>
-            <span class="queue-item-text" title="${escapeHtml(item.prompt || preview)}">${escapeHtml(preview)}</span>
-            ${attCount > 0 ? `<span class="queue-item-att" title="${attCount} 个附件">${attCount} 附件</span>` : ''}
-            <div class="queue-item-actions">
-              <button type="button" class="queue-action-btn" data-action="edit-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="放回输入框编辑">编辑</button>
-              <button type="button" class="queue-action-btn is-accent" data-action="steer-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="立即插话发送">插话</button>
-              <button type="button" class="queue-action-btn is-danger" data-action="remove-queued-turn" data-queue-id="${escapeHtml(item.id)}" title="从队列移除">移除</button>
-            </div>
-          </div>
-        `;
-      }).join('')}
-    </div>
-  `;
+  els.composerQueueTray.innerHTML = html;
 }
 
 function renderComposerActions(state) {
@@ -5863,43 +3854,26 @@ function renderComposerActions(state) {
   if (sig === lastSig.actions) return;
   lastSig.actions = sig;
 
+  els.composerInput.disabled = false;
   if (hasPendingQuestion) {
-    els.composerInput.disabled = false;
     els.composerInput.placeholder = 'Codex 正在向你提问 — 可在上方选择选项，或直接在此输入回答按 Enter 提交...';
-    els.composerActions.innerHTML = `
-      <button type="button" class="btn btn-danger btn-xs composer-stop-btn" data-action="abort-turn" title="中止当前任务">${ICONS.stop}<span>中止</span></button>
-      <button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" title="提交回答 (Enter)">${ICONS.send}<span>回答</span></button>
-    `;
-    return;
-  }
-
-  if (isRunning) {
-    els.composerInput.disabled = false;
+  } else if (isRunning) {
     els.composerInput.placeholder = supportsSteer
       ? 'Codex 运行中：Enter 插话纠偏，Alt+Enter 排入下一轮队列...'
       : 'Codex 运行中：输入后按 Alt+Enter 或点「排队」加入下一轮...';
-    els.composerActions.innerHTML = `
-      <button type="button" class="btn btn-danger btn-xs composer-stop-btn" data-action="abort-turn" title="中止当前任务">${ICONS.stop}<span>中止</span></button>
-      <button type="button" class="btn btn-tinted btn-xs composer-queue-btn" data-action="queue-prompt" title="排入下一轮队列，当前轮完成后自动发送 (Alt+Enter)"><span>排队</span></button>
-      <button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" ${supportsSteer ? '' : 'disabled'} title="${supportsSteer ? '立即发送纠偏指令 (Enter)' : '兼容模式不支持运行中插话'}">${ICONS.send}<span>插话</span></button>
-    `;
-    return;
+  } else {
+    els.composerInput.placeholder = hasProject
+      ? '向 Codex 发送指令（Enter 发送，Shift+Enter 换行）...'
+      : '请先添加本地项目目录...';
   }
-
-  els.composerInput.disabled = false;
-  els.composerInput.placeholder = hasProject
-    ? '向 Codex 发送指令（Enter 发送，Shift+Enter 换行）...'
-    : '请先添加本地项目目录...';
-  els.composerActions.innerHTML = `
-    <button type="button" class="btn btn-primary composer-send-circle" data-action="send-prompt" ${codexReady && hasProject ? '' : 'disabled'} title="发送 (Enter)" aria-label="发送">${ICONS.send}</button>
-  `;
-}
-
-function formatCompactNumber(n) {
-  const num = Number(n || 0);
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
-  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
-  return String(num);
+  els.composerActions.innerHTML = renderComposerActionsHtml(state, {
+    thread,
+    isRunning,
+    hasPendingQuestion,
+    codexReady,
+    supportsSteer,
+    hasProject,
+  });
 }
 
 function renderGlobalStatusBar(state) {
@@ -5953,510 +3927,18 @@ function renderGlobalStatusBar(state) {
   if (sig === lastSig.globalStatusBar) return;
   lastSig.globalStatusBar = sig;
 
-  const sseLabel = state.sseStatus === 'connected'
-    ? '实时连接正常'
-    : state.sseStatus === 'reconnecting' ? '正在重连' : '连接中';
-  const isEngineError = state.codex && (!state.codex.available || state.codex.needsLogin);
-  const sseDotCls = isEngineError
-    ? 'is-fail'
-    : state.sseStatus === 'connected'
-      ? 'is-ok'
-      : state.sseStatus === 'reconnecting' ? 'is-running' : '';
-
-  const rawVersion = String(state.codex?.version || '').trim().replace(/^codex(?:-cli)?\s+/i, '');
-  const engineLabel = !state.codex
-    ? '检测中...'
-    : !state.codex.available
-      ? 'Codex 未就绪'
-      : state.codex.needsLogin
-        ? 'Codex 未登录'
-        : `codex-cli ${rawVersion || 'ready'}`;
-  const shortMode = !state.codex?.available || state.codex.needsLogin
-    ? ''
-    : state.codex.mode === 'exec-fallback'
-      ? 'exec'
-      : (state.codex.mode || 'app-server');
-  const engineFullText = shortMode ? `${engineLabel} · ${shortMode}` : engineLabel;
-  const modeDesc = state.codex?.mode === 'app-server'
-    ? 'app-server (完整)'
-    : state.codex?.mode === 'exec-fallback' ? 'exec 兼容模式' : '未连接';
-  const capsDesc = state.codex?.available
-    ? `${state.codex.supportsApprovals ? '支持审批' : '无审批'} · ${state.codex.supportsSteer ? '支持插话' : '无插话'}`
-    : '';
-  const engineTooltip = [
-    `${sseLabel} · ${engineLabel}`,
-    `模式: ${modeDesc}`,
-    capsDesc,
-    state.codex?.binPath ? `路径: ${state.codex.binPath}` : '',
-  ].filter(Boolean).join('\n');
-
-  const runningSubagentCount = telemetry.subagents.filter((sa) => {
-    const st = String(sa.status || '').toLowerCase();
-    return st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending';
-  }).length;
-
-  const totalTokens = telemetry.usage.totalTokens;
-  const cw = telemetry.usage.contextWindow;
-  const usedForCw = telemetry.usage.lastTotalTokens || totalTokens;
-  const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
-  const cwLevelCls = cwPct > 90 ? 'is-danger' : cwPct > 75 ? 'is-high' : '';
-  const cacheHitRate = telemetry.usage.cacheHitRate;
-  const cacheHitLabel = cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : '';
-  const tokenBtnText = [
-    cw > 0 ? `${formatCompactNumber(usedForCw)} · ${cwPct}%` : formatCompactNumber(totalTokens),
-    cacheHitLabel ? `缓存 ${cacheHitLabel}` : '',
-  ].filter(Boolean).join(' · ');
-
-  const subagentPopoverHtml = subagentMenuOpen
-    ? `
-      <div class="popover-menu gsb-popover is-align-right" role="menu" aria-label="子代理列表">
-        <div class="gsb-popover-head">
-          <span>子代理 (${telemetry.subagents.length})</span>
-          ${runningSubagentCount > 0 ? `<span class="gsb-popover-meta is-running">${runningSubagentCount} 运行中</span>` : ''}
-        </div>
-        ${telemetry.subagents.length === 0
-          ? '<div class="gsb-popover-empty">当前对话暂无子代理记录</div>'
-          : `<div class="dock-subagent-list">
-              ${telemetry.subagents.map((sa) => {
-                const st = String(sa.status || '').toLowerCase();
-                const isRunning = st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending';
-                const isFailed = st === 'failed' || st === 'error';
-                const dotCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
-                const statusCls = isRunning ? 'is-running' : (isFailed ? 'is-fail' : 'is-ok');
-                const statusText = isRunning ? '运行中' : (isFailed ? '失败' : '完成');
-                const hasId = Boolean(sa.agentThreadId);
-                const isActiveInspect = hasId && inspectedSubagentId === sa.agentThreadId;
-                const rowTip = [
-                  sa.label,
-                  [sa.model, sa.reasoningEffort].filter(Boolean).join(' · '),
-                  sa.prompt || '',
-                  hasId ? '点击在右侧栏查看详情' : '',
-                ].filter(Boolean).join('\n');
-                return `
-                  <button
-                    type="button"
-                    class="dock-subagent-row ${hasId ? 'is-clickable' : ''} ${isActiveInspect ? 'is-active' : ''}"
-                    ${hasId ? `data-action="open-subagent" data-agent-thread-id="${escapeHtml(sa.agentThreadId)}" data-agent-label="${escapeHtml(sa.label)}" data-agent-model="${escapeHtml(sa.model || '')}" data-agent-status="${isRunning ? 'running' : isFailed ? 'failed' : 'completed'}"` : 'disabled'}
-                    title="${escapeHtml(rowTip)}"
-                  >
-                    <span class="cmd-status-dot ${dotCls}"></span>
-                    <span class="dock-subagent-name">${escapeHtml(sa.label)}</span>
-                    <span class="dock-subagent-status ${statusCls}">${statusText}</span>
-                    ${hasId ? ICONS.chevron : ''}
-                  </button>
-                `;
-              }).join('')}
-            </div>`}
-      </div>
-    `
-    : '';
-
-  const tokenPopoverHtml = tokenMenuOpen
-    ? `
-      <div class="popover-menu gsb-popover is-align-right" role="dialog" aria-label="上下文与 Token 明细">
-        <div class="gsb-popover-head">
-          <span>上下文与 Token 用量</span>
-          ${cw > 0 ? `<span class="gsb-popover-meta ${cwLevelCls}">${cwPct}%</span>` : ''}
-        </div>
-        <div class="gsb-token-grid">
-          <div class="gsb-token-row"><span>总计</span><strong class="mono-stat">${formatCompactNumber(totalTokens)}</strong></div>
-          <div class="gsb-token-row"><span>输入</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.inputTokens)}</strong></div>
-          <div class="gsb-token-row"><span>输出</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.outputTokens)}</strong></div>
-          <div class="gsb-token-row"><span>缓存</span><strong class="mono-stat">${formatCompactNumber(telemetry.usage.cachedTokens)}</strong></div>
-          <div class="gsb-token-row"><span>缓存命中率</span><strong class="mono-stat${cacheHitRate !== null && cacheHitRate >= 70 ? ' is-good' : ''}">${cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : '—'}</strong></div>
-          <div class="gsb-token-row"><span>上下文上限</span><strong class="mono-stat">${cw > 0 ? formatCompactNumber(cw) : '—'}</strong></div>
-        </div>
-        ${cw > 0
-          ? `<div class="context-meter-track gsb-popover-track"><div class="context-meter-fill ${cwLevelCls}" style="width:${cwPct}%"></div></div>`
-          : ''}
-      </div>
-    `
-    : '';
-
-  const metricsHtml = thread
-    ? `<span class="gsb-item gsb-metrics" title="回合 ${telemetry.turnsCount} · 命令 ${telemetry.commands.total}（运行中 ${telemetry.commands.running}）· 改动 ${telemetry.filesChangedCount} · 后台 ${runningThreadsCount}">回合 ${telemetry.turnsCount} · 命令 ${telemetry.commands.total} · 改动 ${telemetry.filesChangedCount} · 后台 ${runningThreadsCount}</span>`
-    : '';
-
-  const fallbackHtml = showFallbackActions
-    ? `
-      <span class="gsb-sep" aria-hidden="true"></span>
-      <button type="button" class="gsb-icon-btn" data-action="open-archive-modal" title="归档对话${archivedCount > 0 ? ` (${archivedCount})` : ''}" aria-label="归档">${ICONS.archive}</button>
-      <button type="button" class="gsb-icon-btn" data-action="open-cli-settings" title="Codex CLI 设置 (/settings)" aria-label="设置">${ICONS.settings}</button>
-      <button type="button" class="gsb-icon-btn${isRestarting ? ' is-restarting' : ''}" data-action="restart-app" ${isRestarting ? 'disabled' : ''} title="重启 Codex Deck 并热加载" aria-label="重启">${ICONS.refresh}</button>
-    `
-    : '';
-
-  els.globalStatusBar.innerHTML = `
-    <div class="gsb-left">
-      <span class="gsb-item gsb-engine" title="${escapeHtml(engineTooltip)}">
-        <span class="cmd-status-dot ${sseDotCls}"></span>
-        <span>${escapeHtml(engineFullText)}</span>
-      </span>
-      ${branchLabel
-        ? `<span class="gsb-item gsb-branch" title="当前分支: ${escapeHtml(branchLabel)}">${ICONS.branch}<span>${escapeHtml(branchLabel)}</span></span>`
-        : ''}
-      ${metricsHtml}
-      ${activeApprovals.length > 0
-        ? `<span class="gsb-item gsb-warn">需审批 ${activeApprovals.length}</span>`
-        : ''}
-    </div>
-    <div class="gsb-right">
-      <div class="gsb-popover-wrap${subagentMenuOpen ? ' is-open' : ''}">
-        <button type="button" class="gsb-item gsb-btn${runningSubagentCount > 0 ? ' is-running' : ''}${subagentMenuOpen ? ' is-active' : ''}" data-action="toggle-dropdown" data-dropdown="statusSubagents" aria-haspopup="menu" aria-expanded="${subagentMenuOpen ? 'true' : 'false'}" title="查看当前对话子代理">${ICONS.agents}<span>子代理 ${telemetry.subagents.length}</span></button>
-        ${subagentPopoverHtml}
-      </div>
-      <div class="gsb-popover-wrap${tokenMenuOpen ? ' is-open' : ''}">
-        <button type="button" class="gsb-item gsb-btn${tokenMenuOpen ? ' is-active' : ''}" data-action="toggle-dropdown" data-dropdown="statusTokens" aria-haspopup="dialog" aria-expanded="${tokenMenuOpen ? 'true' : 'false'}" title="查看 Token 与上下文明细">
-          ${cw > 0 ? `<span class="gsb-ctx-bar"><span class="gsb-ctx-fill ${cwLevelCls}" style="width:${cwPct}%"></span></span>` : ''}
-          <span class="mono-stat">${escapeHtml(tokenBtnText)}</span>
-        </button>
-        ${tokenPopoverHtml}
-      </div>
-      <button type="button" class="gsb-item gsb-btn gsb-sound-btn${state.notifySound ? '' : ' is-muted'}" data-action="toggle-notify-sound" aria-pressed="${state.notifySound ? 'true' : 'false'}" title="长任务与后台完成提醒：${state.notifySound ? '已开启' : '已静音'}">${state.notifySound ? ICONS.bell : ICONS.bellOff}</button>
-      ${fallbackHtml}
-    </div>
-  `;
-}
-
-function renderSideChatMessagesHtml(sideChat, state = null) {
-  const turns = Array.isArray(sideChat?.turns) ? sideChat.turns : [];
-  if (turns.length === 0) {
-    return `
-      <div class="side-chat-empty">
-        <div class="side-chat-empty-title">侧边聊天（/btw）</div>
-        <div class="side-chat-empty-desc">基于当前主对话上下文临时分叉（ephemeral），可随时穿插提问、解释代码或对比方案，<strong>不会污染主对话历史</strong>，且支持与主任务并行运行。</div>
-      </div>
-    `;
-  }
-  return turns.map((turn) => {
-    const isRunning = turn.status === 'running';
-    const blocks = groupTurnEvents(turn.events || [], [], `side:${turn.id}`, isRunning);
-    const bodyHtml = renderTurnBlocksWithProcessTraces(blocks, (b) => {
-      if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
-      if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
-      return '';
-    }, {
-      tracePrefix: `side:${turn.id}`,
-      isTurnActive: isRunning,
-      state,
-    });
-    return `
-      <div class="side-turn">
-        ${turn.prompt ? `<div class="side-user-msg">${escapeHtml(turn.prompt)}</div>` : ''}
-        <div class="side-assistant-msg">
-          ${bodyHtml || (isRunning ? '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在思考回复...</span></div>' : '')}
-          ${turn.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(turn.error)}</div>` : ''}
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function renderSubagentDetailHtml(state) {
-  const ins = subagentInspector;
-  const data = ins.data;
-  const title = ins.label || data?.name || data?.agentNickname || ins.agentThreadId.slice(0, 12);
-  const nickname = data?.agentNickname ? ` (${data.agentNickname})` : '';
-  const modelText = data?.model || ins.model || '';
-  const turns = Array.isArray(data?.turns) ? data.turns : [];
-
-  let bodyHtml = '';
-  if (ins.loading && !data) {
-    bodyHtml = '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在读取子代理执行记录...</span></div>';
-  } else if (ins.error) {
-    bodyHtml = `
-      <div class="inline-alert inline-alert-error">${escapeHtml(ins.error)}</div>
-      <button type="button" class="btn btn-xs" data-action="refresh-subagent">重试读取</button>
-    `;
-  } else if (turns.length === 0) {
-    bodyHtml = '<div class="inspector-empty"><span>该子代理暂无已记录的回合输出</span><span class="inspector-empty-sub">如果子代理刚启动，可点击右上角刷新按钮查看最新进度。</span></div>';
-  } else {
-    bodyHtml = turns.map((turn, idx) => {
-      const isRunning = turn.status === 'running';
-      const rawBlocks = groupTurnEvents(turn.events || [], [], `sub:${ins.agentThreadId}:${turn.id}`, isRunning);
-      const { displayBlocks } = collapseTurnBlocks(rawBlocks, `sub:${turn.id}`, isRunning);
-      const totalGroups = displayBlocks.filter((b) => b.kind === 'activity_group').length;
-      const renderedBlocks = renderTurnBlocksWithProcessTraces(displayBlocks, (b) => {
-        if (b.kind === 'text') return `<div class="event-markdown side-chat-md">${renderMarkdown(b.text)}</div>`;
-        if (b.kind === 'thinking') return renderThinkingInlineHtml(b);
-        if (b.kind === 'activity_group') return renderActivityGroupHtml(b, state, turn, totalGroups);
-        return '';
-      }, {
-        tracePrefix: `sub:${ins.agentThreadId}:${turn.id}`,
-        isTurnActive: isRunning,
-        state,
-      });
-      const dur = formatWorkDuration(turn.durationMs || (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : 0));
-      return `
-        <div class="subagent-turn-card">
-          <div class="subagent-turn-meta">
-            <span>回合 #${idx + 1}</span>
-            ${dur ? `<span>· ${escapeHtml(dur)}</span>` : ''}
-            ${turn.status === 'failed' ? '<span class="badge badge-error">失败</span>' : ''}
-            ${turn.status === 'running' ? '<span class="badge badge-worktree">运行中</span>' : ''}
-          </div>
-          ${turn.prompt ? `<div class="subagent-turn-prompt">${escapeHtml(turn.prompt)}</div>` : ''}
-          <div class="subagent-turn-stream">
-            ${renderedBlocks || (turn.error ? '' : '<div class="inspector-empty-sub">（无文本输出）</div>')}
-          </div>
-          ${turn.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(turn.error)}</div>` : ''}
-        </div>
-      `;
-    }).join('');
-  }
-
-  return `
-    <div class="subagent-detail-view">
-      <div class="subagent-detail-header">
-        <div class="subagent-detail-title">${escapeHtml(title)}${escapeHtml(nickname)}</div>
-        <div class="subagent-detail-meta">
-          ${modelText ? `<span class="mono-stat">${escapeHtml(modelText)}</span>` : ''}
-          ${data?.agentRole ? `<span class="badge badge-neutral">${escapeHtml(data.agentRole)}</span>` : ''}
-          <span class="mono-stat">${escapeHtml(ins.agentThreadId.slice(0, 12))}…</span>
-        </div>
-      </div>
-      <div class="subagent-detail-turns">${bodyHtml}</div>
-    </div>
-  `;
-}
-
-function resolveSideChatDisplayConfig(state, sideChat, mainThread) {
-  const mainModelSlug = mainThread?.model || state.draft.model || 'default';
-  const effectiveDefaultSlug = getEffectiveDefaultModelSlug(state);
-  const mainModelLookup = mainModelSlug === 'default' ? effectiveDefaultSlug : mainModelSlug;
-  const mainModelObj = state.models.find((m) => (m.model || m.id) === mainModelLookup)
-    || state.models.find((m) => m.isDefault)
-    || null;
-  const mainModelDisplay = mainModelObj?.displayName || mainModelObj?.model || (mainModelSlug === 'default' ? (effectiveDefaultSlug || 'CLI 默认') : mainModelSlug);
-
-  const sideModelObj = sideChat?.model
-    ? state.models.find((m) => (m.model || m.id) === sideChat.model)
-    : null;
-  const effectiveSideModel = sideChat?.model || mainModelSlug;
-  const effectiveModelDisplay = sideChat?.model
-    ? (sideModelObj?.displayName || sideChat.model)
-    : mainModelDisplay;
-
-  const rawMainEffort = mainThread?.reasoningEffort || state.draft.reasoningEffort || getEffectiveDefaultReasoningEffort(state, effectiveSideModel) || '';
-  const effectiveMainEffort = rawMainEffort === 'persistent' ? 'medium' : rawMainEffort;
-  const selectedEffort = (sideChat?.reasoningEffort && sideChat.reasoningEffort !== 'persistent')
-    ? sideChat.reasoningEffort
-    : '';
-  const effectiveEffortDisplay = selectedEffort || effectiveMainEffort || '默认';
-
-  return {
-    mainModelDisplay,
-    effectiveSideModel,
-    effectiveModelDisplay,
-    effectiveMainEffort,
-    selectedEffort,
-    effectiveEffortDisplay,
-  };
-}
-
-function renderSideChatTabsBarHtml(group, activeSideChat, state, mainThread) {
-  const sessions = Array.isArray(group?.sessions) ? group.sessions : [];
-  const showClose = sessions.length > 1;
-  const tabsHtml = sessions.map((s, idx) => {
-    const isActive = s.id === activeSideChat.id;
-    const isRunning = s.status === 'running';
-    const titleText = s.title || `侧边 ${idx + 1}`;
-    const cfg = resolveSideChatDisplayConfig(state, s, mainThread);
-    const modelNote = s.model ? cfg.effectiveModelDisplay : `跟随主对话 (${cfg.mainModelDisplay})`;
-    const effortNote = cfg.selectedEffort ? cfg.selectedEffort : `跟随主对话 (${cfg.effectiveMainEffort || '默认'})`;
-    const tooltip = `${titleText}\n模型：${modelNote}\n推理：${effortNote}`;
-    return `
-      <div class="side-chat-tab ${isActive ? 'is-active' : ''}">
-        <button
-          type="button"
-          class="side-chat-tab-btn"
-          data-action="select-side-chat"
-          data-side-chat-id="${escapeHtml(s.id)}"
-          role="tab"
-          aria-selected="${isActive ? 'true' : 'false'}"
-          title="${escapeHtml(tooltip)}"
-        >
-          ${isRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}
-          <span class="side-chat-tab-title">${escapeHtml(titleText)}</span>
-        </button>
-        ${showClose
-          ? `<button type="button" class="side-chat-tab-close" data-action="delete-side-chat" data-side-chat-id="${escapeHtml(s.id)}" title="关闭此侧边聊天" aria-label="关闭此侧边聊天">×</button>`
-          : ''}
-      </div>
-    `;
-  }).join('');
-
-  return `
-    <div class="side-chat-tabs-scroll" role="tablist" aria-label="侧边聊天会话">${tabsHtml}</div>
-    <button type="button" class="side-chat-new-btn" data-action="create-side-chat" title="新建独立侧边聊天（可与主对话和其他侧边聊天并行运行）">${ICONS.plus}<span>新建</span></button>
-  `;
-}
-
-function renderSideChatControlsHtml(state, activeSideChat, mainThread) {
-  const cfg = resolveSideChatDisplayConfig(state, activeSideChat, mainThread);
-  const modelItems = [
-    {
-      value: '',
-      label: `跟随主对话 (${cfg.mainModelDisplay})`,
-      desc: '默认跟随主对话当前使用的模型',
-    },
-    ...state.models.map((m) => {
-      const val = m.model || m.id;
-      return {
-        value: val,
-        label: m.displayName || val,
-        desc: m.displayName && m.displayName !== val ? val : (m.description || ''),
-      };
-    }),
-  ];
-  const sideModelLabel = activeSideChat.model ? cfg.effectiveModelDisplay : '模型 · 跟随主对话';
-
-  const effortOptions = getReasoningEffortOptionsForModel(state, cfg.effectiveSideModel)
-    .filter((opt) => opt.effort !== 'persistent');
-  const effortItems = [
-    {
-      value: '',
-      label: `跟随主对话 (${cfg.effectiveMainEffort || '默认'})`,
-      desc: '自动排除侧边聊天不支持的 persistent',
-    },
-    ...effortOptions.map((opt) => ({
-      value: opt.effort,
-      label: formatEffortLabel(opt.effort),
-      desc: opt.description || '',
-      title: opt.description || formatEffortLabel(opt.effort),
-    })),
-  ];
-  if (cfg.selectedEffort && !effortOptions.some((o) => o.effort === cfg.selectedEffort)) {
-    effortItems.push({
-      value: cfg.selectedEffort,
-      label: formatEffortLabel(cfg.selectedEffort),
-      desc: '当前侧边聊天自定义值',
-    });
-  }
-  const sideEffortLabel = cfg.selectedEffort
-    ? formatEffortLabel(cfg.selectedEffort).replace(/\s*\([^)]+\)/, '')
-    : `推理 · ${cfg.effectiveMainEffort || '默认'}`;
-
-  return `
-    ${renderPopoverDropdown({
-      id: 'sideModel',
-      label: sideModelLabel,
-      title: `侧边聊天模型：${activeSideChat.model ? cfg.effectiveModelDisplay : `跟随主对话 (${cfg.mainModelDisplay})`}`,
-      items: modelItems,
-      selectedValue: activeSideChat.model || '',
-      isOpen: state.openDropdown === 'sideModel',
-      align: 'left',
-    })}
-    ${renderPopoverDropdown({
-      id: 'sideEffort',
-      label: sideEffortLabel,
-      title: `侧边聊天推理强度：${cfg.effectiveEffortDisplay}`,
-      items: effortItems,
-      selectedValue: cfg.selectedEffort,
-      isOpen: state.openDropdown === 'sideEffort',
-      align: 'left',
-    })}
-  `;
-}
-
-function renderSideChatCtxText(activeSideChat, mainThread, state) {
-  const cfg = resolveSideChatDisplayConfig(state, activeSideChat, mainThread);
-  const base = (activeSideChat.forkedFromProviderThreadId || mainThread?.providerThreadId)
-    ? '已继承主对话上下文'
-    : '独立临时会话';
-  const overrides = [];
-  if (activeSideChat.model) overrides.push(cfg.effectiveModelDisplay);
-  if (cfg.selectedEffort) overrides.push(cfg.selectedEffort);
-  return overrides.length > 0
-    ? `${base} · ${overrides.join(' / ')}`
-    : `${base} · 不污染主对话`;
-}
-
-function renderFilePreviewHtml(state) {
-  const fp = state.filePreview || createEmptyFilePreview();
-  if (fp.loading) {
-    return `
-      <div class="file-preview-shell">
-        <div class="file-preview-bar">
-          <div class="file-preview-meta">
-            <span class="file-preview-name">正在读取源码...</span>
-            <span class="file-preview-path" title="${escapeHtml(fp.requestedPath || '')}">${escapeHtml(fp.requestedPath || '')}</span>
-          </div>
-          <div class="file-preview-actions">
-            <button type="button" class="diff-tool-btn" data-action="close-file-preview">关闭预览</button>
-          </div>
-        </div>
-        <div class="drawer-empty">正在加载文件内容...</div>
-      </div>
-    `;
-  }
-
-  if (fp.error) {
-    return `
-      <div class="file-preview-shell">
-        <div class="file-preview-bar">
-          <div class="file-preview-meta">
-            <span class="file-preview-name">预览失败</span>
-            <span class="file-preview-path" title="${escapeHtml(fp.requestedPath || '')}">${escapeHtml(fp.requestedPath || '')}</span>
-          </div>
-          <div class="file-preview-actions">
-            <button type="button" class="diff-tool-btn" data-action="close-file-preview">关闭预览</button>
-          </div>
-        </div>
-        <div class="inline-alert inline-alert-error" style="margin:12px">${escapeHtml(fp.error)}</div>
-      </div>
-    `;
-  }
-
-  const data = fp.data;
-  if (!data) {
-    return '<div class="drawer-empty">点击对话中的文件路径或 Diff「预览」按钮以查看只读源码。</div>';
-  }
-
-  const displayName = data.name || (String(data.path || '').split(/[\\/]/).pop()) || '源码';
-  const displayPath = data.relativePath || data.path || fp.requestedPath || '';
-  const lang = data.language || '';
-  const rawContent = String(data.content ?? '');
-  const rawLines = rawContent.split('\n');
-  const hlLines = highlightCodeLines(rawContent, lang);
-  const startLine = Number.isInteger(fp.line) && fp.line > 0
-    ? fp.line
-    : (Number.isInteger(data.line) && data.line > 0 ? data.line : 0);
-  const endLine = Number.isInteger(fp.endLine) && fp.endLine >= startLine
-    ? fp.endLine
-    : (Number.isInteger(data.endLine) && data.endLine >= startLine ? data.endLine : startLine);
-  const canHostOpen = typeof global.sidecar?.openFile === 'function' && Boolean(data.path);
-  const totalLinesLabel = Number(data.totalLines || rawLines.length);
-
-  const rowsHtml = rawLines.map((_raw, idx) => {
-    const lineNo = idx + 1;
-    const isHl = startLine > 0 && lineNo >= startLine && lineNo <= endLine;
-    return `<div class="fp-row${isHl ? ' is-highlighted' : ''}" data-fp-line="${lineNo}"><span class="fp-ln">${lineNo}</span><span class="fp-code">${hlLines[idx] ?? ''}</span></div>`;
-  }).join('');
-
-  return `
-    <div class="file-preview-shell">
-      <div class="file-preview-bar">
-        <div class="file-preview-meta">
-          <div class="file-preview-title-row">
-            <span class="file-preview-name">${escapeHtml(displayName)}</span>
-            ${lang ? `<span class="badge badge-neutral">${escapeHtml(lang)}</span>` : ''}
-            <span class="file-preview-lines">${totalLinesLabel} 行</span>
-            ${startLine > 0 ? `<span class="badge badge-neutral">L${startLine}${endLine > startLine ? `-${endLine}` : ''}</span>` : ''}
-            ${data.truncated ? '<span class="badge badge-warn">已截断</span>' : ''}
-          </div>
-          <div class="file-preview-path" title="${escapeHtml(data.path || displayPath)}">${escapeHtml(displayPath)}</div>
-        </div>
-        <div class="file-preview-actions">
-          ${canHostOpen ? '<button type="button" class="diff-tool-btn" data-action="preview-open-host" title="在 Antigravity 编辑器中打开">在宿主打开</button>' : ''}
-          <button type="button" class="diff-tool-btn" data-action="preview-copy-path" title="复制文件路径">复制路径</button>
-          <button type="button" class="diff-tool-btn" data-action="preview-copy-code" title="复制源码内容">复制源码</button>
-          <button type="button" class="diff-tool-btn" data-action="close-file-preview" title="关闭源码预览">关闭预览</button>
-        </div>
-      </div>
-      <div class="file-preview-code" role="region" aria-label="${escapeHtml(displayName)} 只读源码">${rowsHtml}</div>
-    </div>
-  `;
+  els.globalStatusBar.innerHTML = renderGlobalStatusBarHtml(state, {
+    thread,
+    project,
+    telemetry,
+    activeApprovals,
+    runningThreadsCount,
+    inspectedSubagentId,
+    showFallbackActions,
+    archivedCount,
+    branchLabel,
+    isRestarting,
+  });
 }
 
 function renderDiffDrawer(state) {
@@ -6567,7 +4049,7 @@ function renderDiffDrawer(state) {
           : '';
       }
       if (existingTabsBar && sideTabsSig !== lastSideChatTabsSig) {
-        existingTabsBar.innerHTML = renderSideChatTabsBarHtml(sideGroup, sideChat, state, thread);
+        existingTabsBar.innerHTML = renderSideChatTabsHtml(sideGroup, sideChat, state, thread);
         lastSideChatTabsSig = sideTabsSig;
       }
       if (existingControls && sideControlsSig !== lastSideChatControlsSig) {
@@ -6604,64 +4086,25 @@ function renderDiffDrawer(state) {
   lastSideChatTurnsSig = sideTurnsSig;
   lastSideChatActiveId = sideChat.id;
 
-  const isSideBusy = sideChat.status === 'running';
-  const sideBodyHtml = `
-    <div class="side-chat-shell">
-      <div id="side-chat-tabs-bar" class="side-chat-tabs-bar">
-        ${renderSideChatTabsBarHtml(sideGroup, sideChat, state, thread)}
-      </div>
-      <div class="side-chat-banner">
-        <span id="side-chat-ctx-pill" class="side-chat-ctx-pill">${escapeHtml(renderSideChatCtxText(sideChat, thread, state))}</span>
-      </div>
-      <div id="side-chat-messages" class="side-chat-messages">
-        ${renderSideChatMessagesHtml(sideChat, state)}
-      </div>
-      <div class="side-chat-composer">
-        <textarea id="side-chat-input" class="side-chat-textarea" rows="2" data-side-chat-draft-key="${escapeHtml(sideDraftKey)}" placeholder="顺便问一句（Enter 发送，Shift+Enter 换行）...">${escapeHtml(getSideChatDraft(sideKey, sideChat.id))}</textarea>
-        <div class="side-chat-composer-footer">
-          <div id="side-chat-controls" class="side-chat-controls">
-            ${renderSideChatControlsHtml(state, sideChat, thread)}
-          </div>
-          <button id="side-chat-action-btn" type="button" class="btn ${isSideBusy ? 'btn-danger' : 'btn-primary'} btn-xs side-chat-action-btn" data-action="${isSideBusy ? 'abort-side-chat' : 'send-side-chat'}">${isSideBusy ? '中止' : '发送'}</button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  const headerHtml = activeTab === 'subagent'
-    ? `
-      <div class="diff-drawer-header">
-        <div class="subagent-drawer-head">
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-subagent-detail">← ${prevRightPanelTab === 'diff' ? '改动' : '侧边聊天'}</button>
-          <span class="subagent-drawer-label">子代理详情</span>
-        </div>
-        <div class="diff-drawer-actions">
-          <button type="button" class="mini-icon-btn" data-action="copy-subagent-id" data-agent-thread-id="${escapeHtml(subagentInspector.agentThreadId)}" title="复制子代理 ID / codex resume">${ICONS.copy}</button>
-          <button type="button" class="mini-icon-btn" data-action="refresh-subagent" ${subagentInspector.loading ? 'disabled' : ''} title="刷新子代理详情">${ICONS.refresh}</button>
-          <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
-        </div>
-      </div>
-    `
-    : `
-      <div class="diff-drawer-header">
-        <div class="panel-tabs" role="tablist">
-          <button id="right-tab-side-btn" type="button" role="tab" aria-selected="${activeTab === 'side' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'side' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="side">侧边聊天${sideTabCountLabel}</button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'diff' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'diff' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="diff">改动${telemetry.filesChangedCount ? ` (${telemetry.filesChangedCount})` : ''}</button>
-          ${hasFilePreview
-            ? `<button type="button" role="tab" aria-selected="${activeTab === 'preview' ? 'true' : 'false'}" class="panel-tab ${activeTab === 'preview' ? 'is-active' : ''}" data-action="set-right-tab" data-tab="preview">源码</button>`
-            : ''}
-        </div>
-        <div class="diff-drawer-actions">
-          <span id="side-chat-reset-slot">${activeTab === 'side' && sideChat.turns.length > 0
-            ? `<button type="button" class="mini-icon-btn" data-action="reset-side-chat" title="清空并重置当前侧边聊天上下文">${ICONS.refresh}</button>`
-            : ''}</span>
-          ${activeTab === 'diff' && thread
-            ? `<button type="button" class="mini-icon-btn" data-action="refresh-diff" ${state.diff.loading ? 'disabled' : ''} title="刷新 Diff">${ICONS.refresh}</button>`
-            : ''}
-          <button type="button" class="mini-icon-btn" data-action="close-diff" title="收起右侧栏">${ICONS.close}</button>
-        </div>
-      </div>
-    `;
+  const sideBodyHtml = renderSideChatShellHtml({
+    sideGroup,
+    sideChat,
+    state,
+    thread,
+    sideDraftKey,
+    draftText: getSideChatDraft(sideKey, sideChat.id),
+  });
+  const headerHtml = renderRightDrawerHeaderHtml({
+    activeTab,
+    subagentInspector,
+    prevRightPanelTab,
+    sideTabCountLabel,
+    sideChat,
+    telemetry,
+    hasFilePreview,
+    thread,
+    diffLoading: state.diff.loading,
+  });
 
   els.diffDrawer.innerHTML = `
     ${headerHtml}
@@ -6671,99 +4114,16 @@ function renderDiffDrawer(state) {
         : activeTab === 'preview'
           ? renderFilePreviewHtml(state)
           : activeTab === 'subagent'
-            ? renderSubagentDetailHtml(state)
+            ? renderSubagentInspectorHtml(subagentInspector, state)
             : sideBodyHtml}
     </div>
   `;
 }
 
-function isCommonCliFeature(feat) {
-  if (!feat) return false;
-  const stage = String(feat.stage || '').toLowerCase();
-  const name = String(feat.name || '').toLowerCase();
-  return Boolean(
-    feat.displayName
-    || stage === 'beta'
-    || stage === 'experimental'
-    || name === 'goals'
-    || name === 'fast_mode'
-    || name === 'memories',
-  );
-}
-
-function getFilteredCliFeatures(state) {
-  const all = Array.isArray(state.cliSettings?.experimentalFeatures)
-    ? state.cliSettings.experimentalFeatures
-    : [];
-  const q = cliSettingsModal.search.trim().toLowerCase();
-  const filter = cliSettingsModal.filter || 'common';
-  return all.filter((feat) => {
-    if (filter === 'common' && !isCommonCliFeature(feat)) return false;
-    if (filter === 'enabled' && !feat.enabled) return false;
-    if (!q) return true;
-    return String(feat.name || '').toLowerCase().includes(q)
-      || String(feat.displayName || '').toLowerCase().includes(q)
-      || String(feat.description || '').toLowerCase().includes(q)
-      || String(feat.stage || '').toLowerCase().includes(q);
-  });
-}
-
-function renderCliFeatureRowsHtml(state) {
-  const list = getFilteredCliFeatures(state);
-  if (list.length === 0) {
-    return '<div class="drawer-empty">当前筛选条件下没有匹配的特性开关</div>';
-  }
-  return list.map((feat) => {
-    const busy = cliSettingsModal.busyFeatures.has(feat.name);
-    const enabled = Boolean(feat.enabled);
-    const isRemoved = feat.stage === 'removed';
-    const title = feat.displayName || feat.name;
-    const stageLabel = feat.stage || 'feature';
-    return `
-      <div class="cli-feature-row">
-        <div class="cli-feature-main">
-          <div class="cli-feature-head">
-            <span class="cli-feature-title">${escapeHtml(title)}</span>
-            ${feat.displayName ? `<code class="cli-feature-name">${escapeHtml(feat.name)}</code>` : ''}
-            <span class="badge badge-neutral">${escapeHtml(stageLabel)}</span>
-          </div>
-          ${feat.description ? `<div class="cli-feature-desc">${escapeHtml(feat.description)}</div>` : ''}
-          ${feat.announcement ? `<div class="cli-feature-note">${escapeHtml(feat.announcement)}</div>` : ''}
-        </div>
-        <button
-          type="button"
-          class="cli-switch ${enabled ? 'is-on' : ''} ${busy ? 'is-busy' : ''}"
-          role="switch"
-          aria-checked="${enabled ? 'true' : 'false'}"
-          aria-label="切换 ${escapeHtml(feat.name)}"
-          data-action="toggle-cli-feature"
-          data-feature-name="${escapeHtml(feat.name)}"
-          data-feature-enabled="${enabled ? '1' : '0'}"
-          ${isRemoved ? 'title="该特性已被 Codex CLI 移除，无法切换"' : ''}
-          ${busy || isRemoved ? 'disabled' : ''}
-        >
-          <span class="cli-switch-thumb"></span>
-        </button>
-      </div>
-    `;
-  }).join('');
-}
-
 function updateCliFeatureListDom(state) {
   const listEl = els.modalLayer?.querySelector('#cli-feature-list');
   if (listEl) {
-    listEl.innerHTML = renderCliFeatureRowsHtml(state);
-  }
-}
-
-function formatConfigValue(val) {
-  if (val === null || val === undefined || val === '') return '未设置';
-  if (typeof val === 'string') return val;
-  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
+    listEl.innerHTML = renderCliFeatureRowsHtml(state, cliSettingsModal);
   }
 }
 
@@ -6818,422 +4178,51 @@ function renderModalLayer(state) {
 
   if (state.addProjectModalOpen) {
     const prevName = els.modalLayer.querySelector('#modal-project-name')?.value || '';
-    const currentPath = folderBrowser.currentPath || hostWorkspacePaths[0] || getQuickFillExamplePath(state);
-    const workspaceSection = hostWorkspacePaths.length > 0
-      ? `
-        <div class="quick-fill-row">
-          <span>当前工作区：</span>
-          ${hostWorkspacePaths.map((wp) => `
-            <button type="button" class="chip-btn chip-btn-accent" data-action="add-workspace-direct" data-path="${escapeHtml(wp)}">+ ${escapeHtml(wp)}</button>
-          `).join('')}
-        </div>
-      `
-      : '';
-    const shortcutsHtml = folderBrowser.shortcuts.length > 0
-      ? `
-        <div class="folder-shortcuts">
-          ${folderBrowser.shortcuts.map((s) => `
-            <button type="button" class="chip-btn${s.path === folderBrowser.currentPath ? ' is-active' : ''}" data-action="browse-dir" data-path="${escapeHtml(s.path)}">${escapeHtml(s.label)}</button>
-          `).join('')}
-        </div>
-      `
-      : '';
-
-    let listHtml = '';
-    if (folderBrowser.loading) {
-      listHtml = '<div class="folder-browser-empty">正在读取目录...</div>';
-    } else if (folderBrowser.directories.length === 0) {
-      listHtml = '<div class="folder-browser-empty">当前目录下没有子文件夹，可直接点击下方「添加当前目录」</div>';
-    } else {
-      listHtml = folderBrowser.directories.map((dir) => `
-        <div class="folder-row">
-          <button type="button" class="folder-row-open" data-action="browse-dir" data-path="${escapeHtml(dir.path)}" title="进入 ${escapeHtml(dir.path)}">
-            <span class="folder-icon" aria-hidden="true">▸</span>
-            <span class="folder-name">${escapeHtml(dir.name)}</span>
-            ${dir.isGitRepo ? '<span class="badge badge-ok">Git</span>' : ''}
-          </button>
-          <button type="button" class="btn btn-xs folder-row-pick" data-action="select-folder-direct" data-path="${escapeHtml(dir.path)}" title="直接添加此目录">选择</button>
-        </div>
-      `).join('');
-    }
-
-    els.modalLayer.innerHTML = `
-      <div class="modal-card is-folder-picker" role="dialog" aria-modal="true" aria-label="选择本地项目文件夹">
-        <div class="modal-header">
-          <h3>选择本地项目</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-
-        <div class="folder-picker-bar">
-          <button type="button" class="btn btn-primary btn-xs" data-action="pick-native-dir" data-target="modal" ${folderBrowser.picking ? 'disabled' : ''}>
-            ${folderBrowser.picking ? '正在等待系统资源管理器...' : '打开系统资源管理器选择文件夹'}
-          </button>
-          <label class="worktree-toggle" style="margin-left:auto;">
-            <input id="browser-show-hidden" type="checkbox" data-action="toggle-browser-hidden" ${folderBrowser.showHidden ? 'checked' : ''}>
-            <span>显示隐藏目录</span>
-          </label>
-        </div>
-
-        ${workspaceSection}
-        ${shortcutsHtml}
-
-        <div class="folder-browser">
-          <div class="folder-browser-toolbar">
-            <button type="button" class="btn btn-xs" data-action="browse-dir" data-path="${escapeHtml(folderBrowser.parentPath || '')}" ${folderBrowser.parentPath ? '' : 'disabled'}>↑ 上级</button>
-            <div class="folder-browser-cwd" title="${escapeHtml(folderBrowser.currentPath || '')}">
-              <span>${escapeHtml(folderBrowser.currentPath || '未加载')}</span>
-              ${folderBrowser.isGitRepo ? '<span class="badge badge-ok">Git</span>' : ''}
-            </div>
-          </div>
-          ${folderBrowser.error ? `<div class="inline-alert inline-alert-error" style="margin:6px 8px 0;">${escapeHtml(folderBrowser.error)}</div>` : ''}
-          <div class="folder-browser-list">${listHtml}</div>
-        </div>
-
-        <form id="modal-add-project-form" style="display:flex;flex-direction:column;gap:8px;">
-          <div class="form-field">
-            <label for="modal-project-path">已选目录路径（也可直接粘贴后回车跳转/添加）</label>
-            <div class="path-input-row">
-              <input id="modal-project-path" type="text" class="text-input" value="${escapeHtml(currentPath)}" placeholder="/path/to/your/repo" autocomplete="off">
-              <button type="button" class="btn btn-xs" data-action="browse-from-input">定位</button>
-            </div>
-          </div>
-          <div class="form-field">
-            <label for="modal-project-name">项目显示名称（可选）</label>
-            <input id="modal-project-name" type="text" class="text-input" value="${escapeHtml(prevName)}" placeholder="留空自动使用目录名" autocomplete="off">
-          </div>
-          <div id="modal-project-error" class="inline-alert inline-alert-error hidden"></div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
-            <button id="modal-project-submit" type="submit" class="btn btn-primary btn-xs">添加当前目录</button>
-          </div>
-        </form>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderAddProjectModalHtml(state, { folderBrowser, hostWorkspacePaths, prevName });
     return;
   }
 
   if (state.deleteThreadTarget) {
-    const target = state.deleteThreadTarget;
-    const hasWorktree = target.workspaceMode === 'worktree' && Boolean(target.worktreeBranch);
-    els.modalLayer.innerHTML = `
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="删除对话确认">
-        <div class="modal-header">
-          <h3>删除对话</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-        <p class="onboarding-sub">确定要删除对话「<strong>${escapeHtml(target.title || '新对话')}</strong>」吗？该操作不可撤销。</p>
-        ${hasWorktree
-          ? `<label class="worktree-toggle"><input id="delete-remove-worktree" type="checkbox" checked><span>同时移除关联 Git Worktree 与分支 (${escapeHtml(target.worktreeBranch)})</span></label>`
-          : ''}
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
-          <button type="button" class="btn btn-danger btn-xs" data-action="confirm-delete-thread" data-thread-id="${escapeHtml(target.id)}">确认删除</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderDeleteThreadModalHtml(state.deleteThreadTarget);
     return;
   }
 
   if (restartConfirmOpen) {
-    els.modalLayer.innerHTML = `
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="确认重启 Codex Deck">
-        <div class="modal-header">
-          <h3>确认重启 Codex Deck</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-        <p class="onboarding-sub">当前有正在运行或等待审批的对话，重启后台服务会中断进行中的任务。确定立即重启并重新加载最新界面吗？</p>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
-          <button type="button" class="btn btn-danger btn-xs" data-action="confirm-restart-plugin">立即重启</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderRestartConfirmModalHtml();
     return;
   }
 
   if (revertTurnTarget) {
-    const rt = revertTurnTarget;
-    const isEditMode = rt.mode === 'edit';
-    const preview = rt.prompt
-      ? (rt.prompt.length > 100 ? `${rt.prompt.slice(0, 100)}…` : rt.prompt)
-      : '（无文本指令）';
-    els.modalLayer.innerHTML = `
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="${isEditMode ? '回退并重新编辑' : '回退对话确认'}">
-        <div class="modal-header">
-          <h3>${isEditMode ? '回退并重新编辑' : '回退到此位置'}</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-        <p class="onboarding-sub">将把当前对话回退到下面这条指令之前，共移除 <strong>${rt.removedCount}</strong> 轮对话记录（不会撤销已修改的本地文件）：</p>
-        <div class="revert-preview-box">${escapeHtml(preview)}</div>
-        <label class="worktree-toggle">
-          <input id="revert-restore-prompt" type="checkbox" ${isEditMode ? 'checked' : ''}>
-          <span>将该条指令放回输入框，方便修改后重发</span>
-        </label>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">取消</button>
-          <button type="button" class="btn btn-primary btn-xs" data-action="confirm-revert-turn">${isEditMode ? '回退并编辑' : '确认回退'}</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderRevertTurnModalHtml(revertTurnTarget);
     return;
   }
 
   if (goalModal) {
-    const thread = getActiveThread(state);
-    const existing = thread?.goal || null;
-    const statusMeta = existing ? getGoalStatusMeta(existing.status) : null;
-    els.modalLayer.innerHTML = `
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="持续目标模式">
-        <div class="modal-header">
-          <div class="modal-header-title">
-            ${ICONS.target}
-            <h3>持续目标模式 (Goals)</h3>
-            ${statusMeta ? `<span class="goal-pill is-${escapeHtml(statusMeta.tone)}"><span class="goal-status-dot is-${escapeHtml(statusMeta.tone)}"></span><span>${escapeHtml(statusMeta.label)}</span></span>` : ''}
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">${ICONS.close}</button>
-        </div>
-        <p class="onboarding-sub">设定明确目标后，Codex 将持续推进直至完成、暂停、受阻或达到 Token 预算上限。${!thread ? '提交时将在当前项目自动创建新对话。' : ''}</p>
-        <form id="modal-goal-form" class="goal-form">
-          <div class="form-field">
-            <label for="goal-objective-input">持续目标描述</label>
-            <textarea id="goal-objective-input" class="goal-textarea" rows="3" placeholder="例如：修复所有失败的单元测试并确保构建通过，不要遗漏边界情况" ${goalModal.saving ? 'disabled' : ''}>${escapeHtml(goalModal.objective)}</textarea>
-          </div>
-          <div class="form-field">
-            <label for="goal-budget-input">Token 预算上限（可选）</label>
-            <input id="goal-budget-input" type="number" min="0" step="10000" class="text-input" value="${escapeHtml(goalModal.tokenBudget)}" placeholder="留空表示不限" ${goalModal.saving ? 'disabled' : ''}>
-          </div>
-          ${existing
-            ? `<div class="goal-modal-stats">已用 ${formatCompactNumber(existing.tokensUsed || 0)} tokens · 已耗时 ${escapeHtml(formatDurationCompact(existing.timeUsedSeconds || 0))}</div>`
-            : ''}
-          ${goalModal.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(goalModal.error)}</div>` : ''}
-          <div class="modal-footer goal-modal-footer">
-            <div>
-              ${goalModal.hasExisting
-                ? `<button type="button" class="btn btn-danger btn-xs" data-action="clear-goal" ${goalModal.saving ? 'disabled' : ''}>清除目标</button>`
-                : ''}
-            </div>
-            <div class="goal-modal-footer-right">
-              <button type="button" class="btn btn-xs" data-action="close-modal" ${goalModal.saving ? 'disabled' : ''}>取消</button>
-              <button type="submit" class="btn btn-primary btn-xs" ${goalModal.saving ? 'disabled' : ''}>${goalModal.saving ? '保存中...' : (goalModal.hasExisting ? '保存目标' : '开启持续模式')}</button>
-            </div>
-          </div>
-        </form>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderGoalModalHtml(state, goalModal);
     return;
   }
 
   if (cliSettingsModal.open) {
-    const cfg = state.cliSettings?.config || {};
-    const profiles = Array.isArray(state.cliSettings?.permissionProfiles)
-      ? state.cliSettings.permissionProfiles
-      : [];
-    const commonCount = cliFeatures.filter(isCommonCliFeature).length;
-    const enabledCount = cliFeatures.filter((f) => f.enabled).length;
-    const configItems = [
-      { label: '默认模型', value: formatConfigValue(cfg.model) },
-      { label: '模型提供方', value: formatConfigValue(cfg.modelProvider) },
-      { label: '推理强度', value: formatConfigValue(cfg.modelReasoningEffort) },
-      { label: '推理摘要', value: formatConfigValue(cfg.modelReasoningSummary) },
-      { label: '速率档位', value: formatConfigValue(cfg.serviceTier) },
-      { label: '审批策略', value: formatConfigValue(cfg.approvalPolicy) },
-      { label: '审批审查', value: formatConfigValue(cfg.approvalsReviewer) },
-      { label: '沙盒模式', value: formatConfigValue(cfg.sandboxMode) },
-      { label: '联网搜索', value: formatConfigValue(cfg.webSearch) },
-      ...(cfg.planModeReasoningEffort ? [{ label: 'Plan 推理强度', value: formatConfigValue(cfg.planModeReasoningEffort) }] : []),
-    ];
-
-    els.modalLayer.innerHTML = `
-      <div class="modal-card is-wide is-cli-settings" role="dialog" aria-modal="true" aria-label="Codex CLI 设置">
-        <div class="modal-header">
-          <div class="modal-header-title">
-            ${ICONS.settings}
-            <h3>Codex CLI 设置（动态读取）</h3>
-          </div>
-          <div class="cli-settings-header-actions">
-            <button type="button" class="btn btn-ghost btn-icon ${cliSettingsModal.loading ? 'is-spinning' : ''}" data-action="refresh-cli-settings" ${cliSettingsModal.loading ? 'disabled' : ''} title="重新读取 Codex CLI 配置">${ICONS.refresh}</button>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modal" title="关闭">${ICONS.close}</button>
-          </div>
-        </div>
-        <div class="cli-settings-note">实时读取自 Codex CLI（特性开关仅写入 [features]，绝不改动你的自定义模型配置）。</div>
-        ${cliSettingsModal.error ? `<div class="inline-alert inline-alert-error">${escapeHtml(cliSettingsModal.error)}</div>` : ''}
-        <div class="cli-settings-body">
-          <section class="cli-settings-section">
-            <div class="cli-section-title">当前生效配置 <code>config/read</code></div>
-            <div class="cli-config-grid">
-              ${configItems.map((it) => `
-                <div class="cli-config-item">
-                  <span class="cli-config-label">${escapeHtml(it.label)}</span>
-                  <span class="cli-config-value" title="${escapeHtml(it.value)}">${escapeHtml(it.value)}</span>
-                </div>
-              `).join('')}
-            </div>
-            ${profiles.length > 0
-              ? `
-                <div class="cli-profiles-row">
-                  <span class="cli-config-label">权限档案</span>
-                  <div class="cli-profiles-list">
-                    ${profiles.map((p) => {
-                      const allowed = p.allowed !== false;
-                      return `<span class="badge ${allowed ? 'badge-ok' : 'badge-warn'}" title="${escapeHtml(p.description || '')}">${escapeHtml(p.id)}${allowed ? '' : ' · 禁用'}</span>`;
-                    }).join('')}
-                  </div>
-                </div>
-              `
-              : ''}
-          </section>
-          <section class="cli-settings-section">
-            <div class="cli-section-title">特性开关 <code>experimentalFeature/list</code></div>
-            <div class="cli-features-toolbar">
-              <input id="cli-feature-search" type="search" class="text-input cli-feature-search" value="${escapeHtml(cliSettingsModal.search)}" placeholder="搜索特性名或说明..." autocomplete="off">
-              <div id="cli-feature-filters" class="cli-filter-pills">
-                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'common' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="common">Beta / 常用 (${commonCount})</button>
-                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'enabled' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="enabled">已开启 (${enabledCount})</button>
-                <button type="button" class="chip-btn ${cliSettingsModal.filter === 'all' ? 'is-active' : ''}" data-action="set-cli-feature-filter" data-filter="all">全部 (${cliFeatures.length})</button>
-              </div>
-            </div>
-            <div id="cli-feature-list" class="cli-feature-list">
-              ${cliSettingsModal.loading && cliFeatures.length === 0
-                ? '<div class="drawer-empty">正在读取 Codex CLI 特性开关...</div>'
-                : renderCliFeatureRowsHtml(state)}
-            </div>
-          </section>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">关闭</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderCliSettingsModalHtml(state, cliSettingsModal);
     return;
   }
 
   if (state.patchModal) {
-    const { patch, branch } = state.patchModal;
-    els.modalLayer.innerHTML = `
-      <div class="modal-card is-wide" role="dialog" aria-modal="true" aria-label="导出 Patch">
-        <div class="modal-header">
-          <h3>导出 Patch · ${escapeHtml(branch)}</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-        <textarea class="patch-textarea" readonly>${escapeHtml(patch || '(当前工作区无差异内容)')}</textarea>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="copy-patch">复制 Patch</button>
-          <button type="button" class="btn btn-primary btn-xs" data-action="download-patch">下载 .patch</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderPatchModalHtml(state.patchModal);
     return;
   }
 
   if (archiveModalOpen) {
-    const projectMap = new Map(state.projects.map((p) => [p.id, p]));
     const validIds = new Set(archivedThreads.map((t) => t.id));
     for (const id of Array.from(selectedArchiveIds)) {
       if (!validIds.has(id)) selectedArchiveIds.delete(id);
     }
-    const allSelected = archivedThreads.length > 0 && archivedThreads.every((t) => selectedArchiveIds.has(t.id));
-    const selectedCount = selectedArchiveIds.size;
-
-    const listHtml = archivedThreads.length === 0
-      ? '<div class="drawer-empty">当前没有已归档的对话</div>'
-      : `
-        <div class="archive-list">
-          ${archivedThreads.map((t) => {
-            const proj = projectMap.get(t.projectId);
-            const checked = selectedArchiveIds.has(t.id);
-            return `
-              <div class="archive-row ${checked ? 'is-selected' : ''}">
-                <label class="archive-check-wrap">
-                  <input
-                    type="checkbox"
-                    class="archive-checkbox"
-                    data-action="toggle-archive-select"
-                    data-thread-id="${escapeHtml(t.id)}"
-                    ${checked ? 'checked' : ''}
-                  >
-                </label>
-                <button
-                  type="button"
-                  class="archive-row-main"
-                  data-action="preview-archived-thread"
-                  data-thread-id="${escapeHtml(t.id)}"
-                  title="点击预览该对话内容"
-                >
-                  <div class="archive-row-title">${escapeHtml(t.title || '新对话')}</div>
-                  <div class="archive-row-meta">
-                    ${proj ? `<span class="badge badge-neutral">${escapeHtml(proj.name)}</span>` : ''}
-                    ${t.model && t.model !== 'default' ? `<span class="mono-stat">${escapeHtml(t.model)}</span>` : ''}
-                    <span>${escapeHtml(formatTime(t.updatedAt || t.createdAt))}</span>
-                  </div>
-                </button>
-                <div class="archive-row-actions">
-                  <button type="button" class="btn btn-xs" data-action="restore-archived-one" data-thread-id="${escapeHtml(t.id)}" title="恢复到活跃列表">恢复</button>
-                  <button type="button" class="mini-icon-btn is-danger" data-action="ask-delete-thread" data-thread-id="${escapeHtml(t.id)}" title="彻底删除">${ICONS.close}</button>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-
-    els.modalLayer.innerHTML = `
-      <div class="modal-card is-folder-picker" role="dialog" aria-modal="true" aria-label="已归档对话列表">
-        <div class="modal-header">
-          <h3>已归档对话 (${archivedThreads.length})</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">×</button>
-        </div>
-        ${archivedThreads.length > 0
-          ? `<div class="archive-toolbar">
-              <label class="worktree-toggle">
-                <input type="checkbox" data-action="toggle-archive-select-all" ${allSelected ? 'checked' : ''}>
-                <span>全选 (${selectedCount}/${archivedThreads.length})</span>
-              </label>
-              <span class="meta-dim">点击标题可预览内容，勾选后可批量恢复</span>
-            </div>`
-          : ''}
-        ${listHtml}
-        <div class="modal-footer archive-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">关闭</button>
-          <div class="archive-footer-right">
-            ${archivedThreads.length > 0
-              ? `<button type="button" class="btn btn-xs" data-action="restore-archived-all">全部恢复</button>`
-              : ''}
-            <button type="button" class="btn btn-primary btn-xs" data-action="restore-archived-selected" ${selectedCount === 0 ? 'disabled' : ''}>恢复所选${selectedCount > 0 ? ` (${selectedCount})` : ''}</button>
-          </div>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderArchiveModalHtml(state, { selectedArchiveIds });
     return;
   }
 
   if (infoModal) {
-    const itemsHtml = infoModal.items.length > 0
-      ? `
-        <div class="info-modal-list">
-          ${infoModal.items.map((it) => `
-            <div class="info-modal-row">
-              <div class="info-modal-head">
-                <span class="info-modal-name">${escapeHtml(it.name)}</span>
-                ${it.meta ? `<span class="badge badge-neutral">${escapeHtml(it.meta)}</span>` : ''}
-              </div>
-              ${it.desc ? `<div class="info-modal-desc">${escapeHtml(it.desc)}</div>` : ''}
-            </div>
-          `).join('')}
-        </div>
-      `
-      : `<div class="drawer-empty">${escapeHtml(infoModal.emptyText || '暂无数据')}</div>`;
-    els.modalLayer.innerHTML = `
-      <div class="modal-card is-folder-picker" role="dialog" aria-modal="true" aria-label="${escapeHtml(infoModal.title)}">
-        <div class="modal-header">
-          <h3>${escapeHtml(infoModal.title)}</h3>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-modal">${ICONS.close}</button>
-        </div>
-        ${itemsHtml}
-        <div class="modal-footer">
-          <button type="button" class="btn btn-xs" data-action="close-modal">关闭</button>
-        </div>
-      </div>
-    `;
+    els.modalLayer.innerHTML = renderInfoModalHtml(infoModal);
   }
 }
 

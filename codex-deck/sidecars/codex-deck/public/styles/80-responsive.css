@@ -1,0 +1,120 @@
+/*
+ * Codex Deck — 80-responsive.css
+ * Narrow/wide container & viewport responsive overrides and pulse keyframes.
+ * Loaded last to preserve cascade override order.
+ */
+
+/* Narrow Responsive Layout (< 720px container or viewport) */
+
+.app-shell[data-layout="narrow"] .app-workspace {
+  padding: 0;
+}
+
+.app-shell[data-layout="narrow"] .floating-island,
+.app-shell[data-layout="narrow"] .sidebar.is-collapsed ~ .main-pane.floating-island {
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  margin: 0;
+}
+
+.app-shell[data-layout="narrow"] .topbar,
+.app-shell[data-layout="narrow"] .composer-panel,
+.app-shell[data-layout="narrow"] .diff-drawer-header,
+.app-shell[data-layout="narrow"] .diff-workbench.has-tree {
+  border-radius: 0;
+}
+
+.app-shell[data-layout="narrow"] .gsb-metrics {
+  display: none;
+}
+
+.app-shell[data-layout="narrow"] .hamburger-btn {
+  display: inline-flex;
+}
+
+.app-shell[data-layout="narrow"] .sidebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(280px, 84vw);
+  background: var(--shell-bg);
+  border-right: 1px solid var(--line);
+  z-index: calc(var(--z-topbar) + 10);
+  transform: translateX(-105%);
+  transition: transform var(--dur-normal) var(--ease-out);
+  box-shadow: 6px 0 24px rgba(0, 0, 0, 0.25);
+}
+
+.app-shell[data-layout="narrow"] .sidebar.is-open {
+  transform: translateX(0);
+}
+
+.app-shell[data-layout="narrow"] .left-sidebar-resizer,
+.app-shell[data-layout="narrow"] .right-panel-resizer {
+  display: none !important;
+}
+
+.app-shell[data-layout="narrow"] .diff-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(390px, 92vw);
+  max-width: 92vw;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  z-index: calc(var(--z-topbar) + 10);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.25);
+}
+
+.app-shell[data-layout="narrow"] .topbar {
+  padding: 0 10px;
+}
+
+.app-shell[data-layout="narrow"] .chat-scroll {
+  padding: 14px 12px 18px;
+}
+
+.app-shell[data-layout="narrow"] .composer-panel {
+  padding: 6px 10px 10px;
+}
+
+.app-shell[data-layout="narrow"] .control-select {
+  max-width: 145px;
+}
+
+.app-shell[data-layout="wide"] .sidebar-close-btn {
+  display: none;
+}
+
+@media (max-width: 719px) {
+  .hamburger-btn {
+    display: inline-flex;
+  }
+
+  .gsb-metrics {
+    display: none;
+  }
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes pulse-opacity {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}

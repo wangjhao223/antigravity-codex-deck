@@ -4,10 +4,15 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
+import { UI_SCRIPT_FILES, UI_STYLE_FILES, buildSelfContainedAppHtml } from '../mcp/server.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(__dirname, '..', 'sidecars', 'codex-deck', 'public');
-const appCss = readFileSync(join(publicDir, 'app.css'), 'utf8');
+const cssFiles = UI_STYLE_FILES.map((file) => ({
+  file,
+  content: readFileSync(join(publicDir, ...file.split('/')), 'utf8'),
+}));
+const appCss = cssFiles.map((entry) => entry.content).join('\n');
 const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
 const markdownSrc = readFileSync(join(publicDir, 'markdown.js'), 'utf8');
 const diffSrc = readFileSync(join(publicDir, 'diff.js'), 'utf8');
@@ -41,19 +46,22 @@ function countOccurrences(text, ch) {
 }
 
 test('CSS guard: braces balanced and typography/interaction redlines satisfied', () => {
-  const cleanCss = stripCssComments(appCss);
+  // Strict per-file brace balance (both raw and comment-stripped)
+  for (const { file, content } of cssFiles) {
+    const cleanFile = stripCssComments(content);
+    assert.equal(
+      countOccurrences(content, '{'),
+      countOccurrences(content, '}'),
+      `raw ${file} braces must be balanced`,
+    );
+    assert.equal(
+      countOccurrences(cleanFile, '{'),
+      countOccurrences(cleanFile, '}'),
+      `comment-stripped ${file} braces must be balanced`,
+    );
+  }
 
-  // Strict brace balance (both raw and comment-stripped)
-  assert.equal(
-    countOccurrences(appCss, '{'),
-    countOccurrences(appCss, '}'),
-    'raw app.css braces must be balanced',
-  );
-  assert.equal(
-    countOccurrences(cleanCss, '{'),
-    countOccurrences(cleanCss, '}'),
-    'comment-stripped app.css braces must be balanced',
-  );
+  const cleanCss = stripCssComments(appCss);
 
   // No font-size < 12px and no fractional px font-size
   const badFontSizes = [];
@@ -161,6 +169,10 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
     '.gsb-popover-head',
     '.gsb-token-grid',
     '.gsb-token-row',
+    '.file-preview-shell',
+    '.file-preview-bar',
+    '.file-preview-code',
+    '.composer-queue-tray',
   ];
   for (const selector of requiredPlanCSelectors) {
     assert.ok(cleanCss.includes(selector), `missing Plan C CSS selector: ${selector}`);
@@ -218,9 +230,22 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
   );
 });
 
-test('index.html guard: all ?v=N static asset versions are identical positive integers', () => {
+test('index.html guard: CSS/JS lists match MCP bundle manifests and all ?v=N versions match', () => {
+  const cssLinks = [...indexHtml.matchAll(/<link\s+[^>]*rel=["']stylesheet["'][^>]*href=["']\/([^"'?]+)(?:\?[^"']*)?["'][^>]*>/gi)]
+    .map((m) => m[1]);
+  assert.deepEqual(cssLinks, UI_STYLE_FILES, 'index.html stylesheet list must match UI_STYLE_FILES order');
+
+  const scriptSrcs = [...indexHtml.matchAll(/<script\s+[^>]*src=["']\/([^"'?]+)(?:\?[^"']*)?["'][^>]*>/gi)]
+    .map((m) => m[1])
+    .filter((src) => src !== 'preload.js');
+  assert.deepEqual(scriptSrcs, UI_SCRIPT_FILES, 'index.html script list must match UI_SCRIPT_FILES order');
+
   const versionMatches = [...indexHtml.matchAll(/(?:href|src)=["'][^"'?]+\?v=([^"'&#]+)["']/g)];
-  assert.ok(versionMatches.length >= 6, `expected at least 6 versioned assets, got ${versionMatches.length}`);
+  assert.equal(
+    versionMatches.length,
+    UI_STYLE_FILES.length + UI_SCRIPT_FILES.length,
+    `expected ${UI_STYLE_FILES.length + UI_SCRIPT_FILES.length} versioned assets, got ${versionMatches.length}`,
+  );
 
   const versions = versionMatches.map((m) => m[1]);
   for (const v of versions) {
@@ -228,6 +253,19 @@ test('index.html guard: all ?v=N static asset versions are identical positive in
   }
   const unique = new Set(versions);
   assert.equal(unique.size, 1, `all asset versions must match, got: ${versions.join(', ')}`);
+});
+
+test('MCP App bundle guard: buildSelfContainedAppHtml inlines #cd-app-style and all 11 data-module scripts under 10 MiB', () => {
+  const html = buildSelfContainedAppHtml();
+  assert.ok(html.includes('<style id="cd-app-style">'), 'self-contained HTML must include #cd-app-style');
+  assert.ok(!/<script[^>]+src=/i.test(html), 'self-contained HTML must not contain external script src');
+  assert.ok(!/<link[^>]+href=/i.test(html), 'self-contained HTML must not contain external stylesheet href');
+
+  const modules = [...html.matchAll(/<script\s+data-module=["']([^"']+)["']>/g)].map((m) => m[1]);
+  assert.deepEqual(modules, UI_SCRIPT_FILES, 'inlined data-module scripts must match UI_SCRIPT_FILES order');
+
+  const byteSize = Buffer.byteLength(html, 'utf8');
+  assert.ok(byteSize < 10 * 1024 * 1024, `self-contained HTML must stay well below 10 MiB (got ${byteSize} bytes)`);
 });
 
 test('diff.js: parseUnifiedDiffFiles parses multi-file diffs, exact line numbers, metadata, and filters noise', () => {

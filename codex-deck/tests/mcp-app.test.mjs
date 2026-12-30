@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { APP_MIME_TYPE, APP_RESOURCE_URI, buildSelfContainedAppHtml, createMcpAppHandler } from '../mcp/server.mjs';
+import { dirname, join } from 'node:path';
+import {
+  APP_MIME_TYPE,
+  APP_RESOURCE_URI,
+  UI_SCRIPT_FILES,
+  UI_STYLE_FILES,
+  buildSelfContainedAppHtml,
+  createMcpAppHandler,
+} from '../mcp/server.mjs';
 import { createEventBus } from '../sidecars/codex-deck/server/sse.mjs';
 import { startHttpServer } from '../sidecars/codex-deck/server/http.mjs';
 
@@ -118,10 +125,15 @@ test('MCP App codex_deck_api proxies authenticated REST and event poll calls via
 test('MCP App supports GET /api/mcp-ui/bundle live disk reload and POST /api/system/restart', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-restart-data-'));
   const publicDir = mkdtempSync(join(tmpdir(), 'codex-deck-mcp-restart-pub-'));
-  const scriptFiles = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'];
-  writeFileSync(join(publicDir, 'app.css'), 'body { font-size: 15px; }');
-  for (const file of scriptFiles) {
-    writeFileSync(join(publicDir, file), `/* ${file} v1 */`);
+  for (const file of UI_STYLE_FILES) {
+    const abs = join(publicDir, ...file.split('/'));
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, `/* ${file} v1 */`);
+  }
+  for (const file of UI_SCRIPT_FILES) {
+    const abs = join(publicDir, ...file.split('/'));
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, `/* ${file} v1 */`);
   }
 
   let restartCount = 0;
@@ -146,7 +158,7 @@ test('MCP App supports GET /api/mcp-ui/bundle live disk reload and POST /api/sys
 
   const handler = createMcpAppHandler({ dataDir, publicDir });
   try {
-    // 1. Live UI bundle returns fresh CSS & all 5 JS modules from disk
+    // 1. Live UI bundle returns fresh concatenated CSS & all 11 JS modules from disk
     const b1Res = await handler.handleRequest({
       method: 'tools/call',
       params: { name: 'codex_deck_api', arguments: { method: 'GET', path: '/api/mcp-ui/bundle' } },
@@ -154,20 +166,29 @@ test('MCP App supports GET /api/mcp-ui/bundle live disk reload and POST /api/sys
     assert.equal(b1Res.structuredContent.status, 200);
     const b1 = JSON.parse(b1Res.structuredContent.bodyText);
     assert.equal(b1.ok, true);
-    assert.equal(b1.css, 'body { font-size: 15px; }');
-    assert.deepEqual(b1.scripts.map((s) => s.file), scriptFiles);
-    assert.equal(b1.scripts[4].code, '/* app.js v1 */');
+    assert.equal(b1.css, UI_STYLE_FILES.map((f) => `/* ${f} v1 */`).join('\n'));
+    assert.deepEqual(b1.scripts.map((s) => s.name), UI_SCRIPT_FILES);
+    assert.deepEqual(b1.scripts.map((s) => s.file), UI_SCRIPT_FILES);
+    assert.equal(b1.scripts.at(-1).code, '/* app.js v1 */');
 
     // Update files on disk and confirm next bundle call picks up latest content immediately
-    writeFileSync(join(publicDir, 'app.css'), 'body { font-size: 16px; }');
+    const changedCss = 'styles/30-chat.css';
+    const changedView = 'views/chat-view.js';
+    writeFileSync(join(publicDir, ...changedCss.split('/')), `/* ${changedCss} v2 */`);
+    writeFileSync(join(publicDir, ...changedView.split('/')), `/* ${changedView} v2 */`);
     writeFileSync(join(publicDir, 'app.js'), '/* app.js v2 */');
     const b2Res = await handler.handleRequest({
       method: 'tools/call',
       params: { name: 'codex_deck_api', arguments: { method: 'GET', path: '/api/mcp-ui/bundle' } },
     });
     const b2 = JSON.parse(b2Res.structuredContent.bodyText);
-    assert.equal(b2.css, 'body { font-size: 16px; }');
-    assert.equal(b2.scripts[4].code, '/* app.js v2 */');
+    assert.equal(
+      b2.css,
+      UI_STYLE_FILES.map((f) => `/* ${f} ${f === changedCss ? 'v2' : 'v1'} */`).join('\n'),
+    );
+    const chatViewEntry = b2.scripts.find((s) => s.name === changedView);
+    assert.equal(chatViewEntry?.code, `/* ${changedView} v2 */`);
+    assert.equal(b2.scripts.at(-1).code, '/* app.js v2 */');
 
     // 2. Restart against external sidecar (provider-restart mode)
     writeFileSync(

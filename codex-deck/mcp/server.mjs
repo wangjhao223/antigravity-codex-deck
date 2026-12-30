@@ -9,7 +9,38 @@ import { startSidecar } from '../sidecars/codex-deck/main.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
 const PUBLIC_DIR = join(PLUGIN_ROOT, 'sidecars', 'codex-deck', 'public');
-const UI_SCRIPT_FILES = ['markdown.js', 'diff.js', 'state.js', 'api.js', 'app.js'];
+export const UI_STYLE_FILES = [
+  'styles/00-tokens.css',
+  'styles/10-layout.css',
+  'styles/20-sidebar.css',
+  'styles/30-chat.css',
+  'styles/40-composer.css',
+  'styles/50-diff-preview.css',
+  'styles/60-side-chat.css',
+  'styles/70-modals-status.css',
+  'styles/80-responsive.css',
+];
+export const UI_SCRIPT_FILES = [
+  'markdown.js',
+  'diff.js',
+  'state.js',
+  'api.js',
+  'views/ui-helpers.js',
+  'views/chat-view.js',
+  'views/sidebar-view.js',
+  'views/composer-view.js',
+  'views/drawer-view.js',
+  'views/modals-view.js',
+  'app.js',
+];
+
+function readPublicFile(publicDir, relPath) {
+  return readFileSync(join(publicDir, ...relPath.split('/')), 'utf8');
+}
+
+function readBundledCss(publicDir) {
+  return UI_STYLE_FILES.map((file) => readPublicFile(publicDir, file)).join('\n');
+}
 
 export const APP_RESOURCE_URI = 'ui://codex-deck/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -309,10 +340,10 @@ function buildMcpAppBridgeScript() {
  * Build a single self-contained HTML document for the MCP App `ui://codex-deck/app.html` resource.
  */
 export function buildSelfContainedAppHtml({ publicDir = PUBLIC_DIR } = {}) {
-  const css = escapeInlineStyle(readFileSync(join(publicDir, 'app.css'), 'utf8'));
+  const css = escapeInlineStyle(readBundledCss(publicDir));
   const scripts = UI_SCRIPT_FILES.map((file) => ({
     file,
-    code: escapeInlineScript(readFileSync(join(publicDir, file), 'utf8')),
+    code: escapeInlineScript(readPublicFile(publicDir, file)),
   }));
   const bridge = escapeInlineScript(buildMcpAppBridgeScript());
 
@@ -456,10 +487,11 @@ export function createMcpAppHandler({
   }
 
   async function readMcpUiBundle() {
-    const css = readFileSync(join(publicDir, 'app.css'), 'utf8');
+    const css = readBundledCss(publicDir);
     const scripts = UI_SCRIPT_FILES.map((file) => ({
+      name: file,
       file,
-      code: readFileSync(join(publicDir, file), 'utf8'),
+      code: readPublicFile(publicDir, file),
     }));
     return {
       ok: true,
