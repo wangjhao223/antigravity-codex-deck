@@ -160,8 +160,10 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
     '.floating-island',
     '.sidebar-new-thread-cta',
     '.sidebar-footer-bar',
-    '.topbar-breadcrumb',
-    '.topbar-seg-group',
+    '.floating-left-controls',
+    '.sidebar-collapse-btn',
+    '.overview-more-menu',
+    '.overview-card-body',
     '.chat-stage.is-empty-stage',
     '.turn-rail',
     '.turn-rail-index',
@@ -763,4 +765,31 @@ test('drawer-view.js: renderOverviewFloatHtml renders expanded card and collapse
   });
   assert.match(collapsedIdleHtml, /overview-pill-badge">子代理 1</);
   assert.doesNotMatch(collapsedIdleHtml, /overview-pill-badge is-running/);
+
+  // More menu open + worktree branch badge (XSS escaped)
+  const menuHtml = renderOverviewFloatHtml({
+    state: baseState,
+    thread: {
+      id: 't1',
+      status: 'completed',
+      providerThreadId: 'prov-123',
+      cwd: '/tmp/demo-repo',
+      workspaceMode: 'worktree',
+      worktreeBranch: 'feat/wt-<xss>',
+    },
+    telemetry,
+    sideGroup,
+    effectiveCollapsed: false,
+    moreMenuOpen: true,
+    hasTurns: true,
+  });
+  assert.match(menuHtml, /class="popover-menu is-align-right overview-more-menu"/);
+  assert.match(menuHtml, /data-action="fork-current-thread"/);
+  assert.match(menuHtml, /data-action="copy-resume"/);
+  assert.match(menuHtml, /data-action="copy-cwd"/);
+  assert.match(menuHtml, /data-action="copy-summary"/);
+  assert.match(menuHtml, /class="badge badge-worktree"/);
+  assert.match(menuHtml, /feat\/wt-&lt;xss&gt;/);
+  assert.doesNotMatch(menuHtml, /<xss>/);
+  assert.match(menuHtml, /class="overview-card-body"/);
 });

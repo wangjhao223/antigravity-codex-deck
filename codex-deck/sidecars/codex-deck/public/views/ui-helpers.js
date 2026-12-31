@@ -45,6 +45,7 @@
     pause: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.75 4v8M10.25 4v8"/></svg>',
     play: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path class="ui-fill" d="M5.5 3.75L12 8l-6.5 4.25z"/></svg>',
     more: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle class="ui-fill" cx="3.5" cy="8" r="1.2"/><circle class="ui-fill" cx="8" cy="8" r="1.2"/><circle class="ui-fill" cx="12.5" cy="8" r="1.2"/></svg>',
+    moreVert: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle class="ui-fill" cx="8" cy="3.5" r="1.2"/><circle class="ui-fill" cx="8" cy="8" r="1.2"/><circle class="ui-fill" cx="8" cy="12.5" r="1.2"/></svg>',
     bolt: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.1 1.75L3.6 8.65h4.05L6.9 14.25l5.5-6.9H8.35z"/></svg>',
     bell: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a3.5 3.5 0 0 0-3.5 3.5v2.2c0 .6-.2 1.18-.58 1.65L3 10.5h10l-.92-1.15a2.65 2.65 0 0 1-.58-1.65V5.5A3.5 3.5 0 0 0 8 2z"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
     bellOff: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11"/><path d="M6.2 3.1A3.5 3.5 0 0 1 11.5 5.5v2.2c0 .38.08.75.24 1.09"/><path d="M4.5 5.8v1.9c0 .6-.2 1.18-.58 1.65L3 10.5h6.7"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',

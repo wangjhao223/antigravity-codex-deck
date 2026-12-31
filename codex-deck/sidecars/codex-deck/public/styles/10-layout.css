@@ -1,7 +1,7 @@
 /*
  * Codex Deck — 10-layout.css
  * App shell, workspace grid, floating islands, column resizers, drawer backdrop,
- * main pane, topbar, and @container main-pane rules.
+ * main pane, floating left controls, and right panel resizer rules.
  */
 
 .app-shell {
@@ -112,208 +112,83 @@
   container-name: main-pane;
 }
 
-/* Topbar */
+/* Floating Left Controls (shown when narrow or left sidebar collapsed) */
 
-.topbar {
-  flex-shrink: 0;
-  height: 44px;
-  display: flex;
+.floating-left-controls {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: var(--z-sticky);
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
-  border-radius: var(--r-lg) var(--r-lg) 0 0;
-  background: transparent;
-  position: relative;
-  z-index: var(--z-topbar);
+  gap: 2px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--card-line);
+  background: var(--card-bg);
+  color: var(--fg);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.topbar-left {
-  display: flex;
+.floating-left-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.floating-left-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.floating-left-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.floating-left-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.floating-left-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  flex-shrink: 0;
+}
+
+.sidebar-collapse-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-xs);
+}
+
+@media (prefers-color-scheme: dark) {
+  .floating-left-controls {
+    background: color-mix(in srgb, var(--card-bg) 92%, #ffffff 8%);
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+  }
 }
 
 .hamburger-btn {
   display: none;
-}
-
-.topbar-title-group {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.topbar-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.topbar-crumb-project {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.topbar-crumb-sep {
-  color: var(--muted);
-  opacity: 0.45;
-  font-size: 13px;
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.topbar-title {
-  font-weight: 600;
-  font-size: 14px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.topbar-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.topbar-divider {
-  width: 1px;
-  height: 16px;
-  background: var(--line);
-  margin: 0 2px;
-  flex-shrink: 0;
-}
-
-.topbar-more-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.popover-menu.topbar-more-menu {
-  top: calc(100% + 6px);
-  bottom: auto;
-  right: 0;
-  left: auto;
-  min-width: 248px;
-  max-width: 320px;
-  max-height: 360px;
-  z-index: var(--z-popover);
-}
-
-@container main-pane (max-width: 700px) {
-  .topbar {
-    gap: 6px;
-    padding: 0 10px;
-  }
-
-  .topbar-left {
-    gap: 6px;
-  }
-
-  .topbar-right {
-    gap: 4px;
-  }
-
-  .topbar-btn-label {
-    display: none;
-  }
-
-  .topbar-seg-btn {
-    padding: 0 7px;
-  }
-}
-
-@container main-pane (max-width: 520px) {
-  .topbar {
-    gap: 4px;
-    padding: 0 8px;
-  }
-
-  .topbar-group {
-    gap: 1px;
-  }
-
-  .topbar-divider {
-    display: none;
-  }
-
-  .topbar-seg-btn {
-    padding: 0 6px;
-  }
-}
-
-.topbar-more-menu .popover-item {
-  justify-content: flex-start;
-  align-items: flex-start;
-  gap: 9px;
-}
-
-.topbar-seg-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--fill);
-  border: 1px solid var(--line);
-  flex-shrink: 0;
-}
-
-.topbar-seg-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
-}
-
-.topbar-seg-btn:hover {
-  color: var(--fg);
-}
-
-.topbar-seg-btn.is-active {
-  background: var(--card-bg);
-  color: var(--fg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.topbar-seg-btn .ui-icon {
-  width: 14px;
-  height: 14px;
 }
 
 /* Right Status & Diff Inspector Panel */

@@ -408,6 +408,7 @@
   function renderOverviewFloatHtml({
     state = null,
     thread = null,
+    project = null,
     telemetry = null,
     sideGroup = null,
     diffSummary = null,
@@ -415,6 +416,8 @@
     inspectedSubagentId = '',
     effectiveCollapsed = false,
     isOverlay = false,
+    moreMenuOpen = false,
+    hasTurns = undefined,
   } = {}) {
     const safeTelemetry = telemetry || {
       turnsCount: 0,
@@ -583,20 +586,105 @@
     const outText = formatCompactNumber(Number(usage.outputTokens || 0));
     const queueNum = Number(queueCount || 0);
 
+    const cwdPath = thread?.cwd || project?.rootPath || '';
+    const effectiveHasTurns = hasTurns !== undefined ? Boolean(hasTurns) : turns.length > 0;
+    const isWorktree = Boolean(thread?.workspaceMode === 'worktree' && thread?.worktreeBranch);
+    const moreItems = [];
+    if (thread?.providerThreadId) {
+      moreItems.push({
+        action: 'fork-current-thread',
+        icon: ICONS.branch,
+        label: '从当前进度创建分支',
+        desc: '保留原对话，创建独立分支 (/fork)',
+        disabled: thread.status === 'running' || thread.status === 'waiting_approval',
+      });
+      moreItems.push({
+        action: 'copy-resume',
+        icon: ICONS.terminal,
+        label: '复制 codex resume',
+        desc: '在终端中继续当前会话',
+        title: `codex resume ${thread.providerThreadId}`,
+      });
+    }
+    if (cwdPath) {
+      moreItems.push({
+        action: 'copy-cwd',
+        icon: ICONS.folder,
+        label: '复制工作目录路径',
+        desc: cwdPath,
+        dataPath: cwdPath,
+        title: cwdPath,
+      });
+    }
+    if (thread && effectiveHasTurns) {
+      moreItems.push({
+        action: 'copy-summary',
+        icon: ICONS.copy,
+        label: '复制当前对话摘要',
+        desc: '复制本会话要点摘要',
+      });
+    }
+
+    const moreMenuHtml = moreItems.length > 0
+      ? `
+        <div class="overview-more-wrap${moreMenuOpen ? ' is-open' : ''}">
+          <button
+            type="button"
+            class="overview-pin-btn overview-more-btn${moreMenuOpen ? ' is-active' : ''}"
+            data-action="toggle-dropdown"
+            data-dropdown="threadMore"
+            aria-haspopup="menu"
+            aria-expanded="${moreMenuOpen ? 'true' : 'false'}"
+            title="更多会话操作"
+            aria-label="更多会话操作"
+          >${ICONS.moreVert || ICONS.more}</button>
+          ${moreMenuOpen
+            ? `
+              <div class="popover-menu is-align-right overview-more-menu" role="menu">
+                ${moreItems.map((item) => `
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="popover-item${item.disabled ? ' is-disabled' : ''}"
+                    ${item.disabled ? 'disabled' : ''}
+                    data-action="${escapeHtml(item.action)}"
+                    ${item.dataPath ? `data-path="${escapeHtml(item.dataPath)}"` : ''}
+                    title="${escapeHtml(item.title || item.desc || item.label)}"
+                  >
+                    <span class="popover-item-icon">${item.icon || ''}</span>
+                    <div class="popover-item-text">
+                      <span class="popover-item-label">${escapeHtml(item.label)}</span>
+                      ${item.desc ? `<span class="popover-item-desc">${escapeHtml(item.desc)}</span>` : ''}
+                    </div>
+                  </button>
+                `).join('')}
+              </div>
+            `
+            : ''}
+        </div>
+      `
+      : '';
+
     return `
       <div class="overview-float-card${isOverlay ? ' is-overlay' : ''}" role="region" aria-label="会话概览">
         <div class="overview-sec overview-sec-head">
           <div class="overview-sec-title-row">
             <span class="overview-sec-title">概览</span>
-            <button
-              type="button"
-              class="overview-pin-btn${isOverlay ? ' is-active' : ''}"
-              data-action="toggle-overview-float"
-              title="收起概览浮窗"
-              aria-label="收起概览浮窗"
-              aria-expanded="true"
-            >${ICONS.pin}</button>
+            <div class="overview-head-actions">
+              ${moreMenuHtml}
+              <button
+                type="button"
+                class="overview-pin-btn${isOverlay ? ' is-active' : ''}"
+                data-action="toggle-overview-float"
+                title="收起概览浮窗"
+                aria-label="收起概览浮窗"
+                aria-expanded="true"
+              >${ICONS.pin}</button>
+            </div>
           </div>
+          ${isWorktree
+            ? `<div class="overview-worktree-row"><span class="badge badge-worktree" title="${escapeHtml(cwdPath || thread.worktreeBranch)}">${escapeHtml(thread.worktreeBranch)}</span></div>`
+            : ''}
           <div class="overview-nav-list">
             <button type="button" class="overview-nav-row" data-action="open-overview-diff" title="打开改动审查">
               <span class="overview-row-icon">${ICONS.diff}</span>
@@ -621,78 +709,80 @@
           </div>
         </div>
 
-        <div class="overview-sec overview-sec-subagents">
-          <div class="overview-sec-header">
-            <span class="overview-sec-label-group">
-              <span class="overview-sec-label">子代理</span>
-              <span class="overview-count-pill">${sortedSubagents.length}</span>
-            </span>
-            ${runningCount > 0 ? `<span class="overview-running-tag">${runningCount} 运行中</span>` : ''}
-          </div>
-          ${subagentsBodyHtml}
-        </div>
-
-        <div class="overview-sec overview-sec-sidechats">
-          <div class="overview-sec-header">
-            <span class="overview-sec-label-group">
-              <span class="overview-sec-label">侧边聊天</span>
-              <span class="overview-count-pill">${meaningfulSideSessions.length}</span>
-            </span>
-            <button
-              type="button"
-              class="overview-mini-add-btn"
-              data-action="new-overview-side-chat"
-              title="新建侧边聊天"
-              aria-label="新建侧边聊天"
-            >${ICONS.plus}</button>
-          </div>
-          ${sideChatsBodyHtml}
-        </div>
-
-        <div class="overview-sec overview-sec-progress">
-          <div class="overview-sec-header">
-            <span class="overview-sec-label">任务进度</span>
-            ${planSummary ? `<span class="overview-count-pill">计划 ${planSummary.done}/${planSummary.total}</span>` : ''}
-          </div>
-          <div class="overview-progress-status ${taskMeta.cls}">
-            ${effectiveStatus === 'running' ? '<span class="cmd-status-dot is-running"></span>' : ''}
-            <span>${escapeHtml(taskMeta.text)}</span>
-          </div>
-          <div class="overview-progress-meta">
-            <button
-              type="button"
-              class="overview-progress-link"
-              data-action="${filesChangedCount > 0 ? 'open-overview-diff' : 'scroll-latest-turn'}"
-              title="${filesChangedCount > 0 ? '点击查看改动审查' : '点击跳转至最新回合'}"
-            >工具调用 <span class="overview-num">${cmdAndFileCount}</span></button>
-            <span class="overview-progress-stat">用时 <span class="overview-num">${escapeHtml(durationText)}</span></span>
-          </div>
-        </div>
-
-        <div class="overview-sec overview-sec-metrics">
-          <div class="overview-sec-header">
-            <span class="overview-sec-label">上下文与用量</span>
-            ${queueNum > 0 ? `<span class="overview-queue-pill">队列 ${queueNum}</span>` : ''}
-          </div>
-          <div class="overview-meter-list">
-            <div class="overview-meter-row">
-              <span class="overview-meter-label">上下文</span>
-              <span class="overview-meter-pill" title="${escapeHtml(cw > 0 ? `上下文已用 ${cwLabelText} / ${formatCompactNumber(cw)} (${cwPct}%)` : `当前累计用量 ${cwLabelText}`)}">
-                <span class="overview-meter-name">${escapeHtml(cwLabelText)}</span>
-                <span class="overview-meter-val">${escapeHtml(cwValueText)}</span>
-                <span class="overview-meter-bar ${cwLevelCls}" style="width:${cw > 0 ? cwPct : 0}%"></span>
+        <div class="overview-card-body">
+          <div class="overview-sec overview-sec-subagents">
+            <div class="overview-sec-header">
+              <span class="overview-sec-label-group">
+                <span class="overview-sec-label">子代理</span>
+                <span class="overview-count-pill">${sortedSubagents.length}</span>
               </span>
+              ${runningCount > 0 ? `<span class="overview-running-tag">${runningCount} 运行中</span>` : ''}
             </div>
-            <div class="overview-meter-row">
-              <span class="overview-meter-label">缓存命中</span>
-              <span class="overview-meter-pill" title="${escapeHtml(hasCache ? `缓存命中率 ${cacheHitText}` : '暂无缓存命中数据')}">
-                <span class="overview-meter-name">缓存</span>
-                <span class="overview-meter-val">${escapeHtml(cacheHitText)}</span>
-                <span class="overview-meter-bar is-cache" style="width:${cachePct}%"></span>
+            ${subagentsBodyHtml}
+          </div>
+
+          <div class="overview-sec overview-sec-sidechats">
+            <div class="overview-sec-header">
+              <span class="overview-sec-label-group">
+                <span class="overview-sec-label">侧边聊天</span>
+                <span class="overview-count-pill">${meaningfulSideSessions.length}</span>
               </span>
+              <button
+                type="button"
+                class="overview-mini-add-btn"
+                data-action="new-overview-side-chat"
+                title="新建侧边聊天"
+                aria-label="新建侧边聊天"
+              >${ICONS.plus}</button>
+            </div>
+            ${sideChatsBodyHtml}
+          </div>
+
+          <div class="overview-sec overview-sec-progress">
+            <div class="overview-sec-header">
+              <span class="overview-sec-label">任务进度</span>
+              ${planSummary ? `<span class="overview-count-pill">计划 ${planSummary.done}/${planSummary.total}</span>` : ''}
+            </div>
+            <div class="overview-progress-status ${taskMeta.cls}">
+              ${effectiveStatus === 'running' ? '<span class="cmd-status-dot is-running"></span>' : ''}
+              <span>${escapeHtml(taskMeta.text)}</span>
+            </div>
+            <div class="overview-progress-meta">
+              <button
+                type="button"
+                class="overview-progress-link"
+                data-action="${filesChangedCount > 0 ? 'open-overview-diff' : 'scroll-latest-turn'}"
+                title="${filesChangedCount > 0 ? '点击查看改动审查' : '点击跳转至最新回合'}"
+              >工具调用 <span class="overview-num">${cmdAndFileCount}</span></button>
+              <span class="overview-progress-stat">用时 <span class="overview-num">${escapeHtml(durationText)}</span></span>
             </div>
           </div>
-          <div class="overview-usage-foot">输入 ${escapeHtml(inText)} · 输出 ${escapeHtml(outText)}</div>
+
+          <div class="overview-sec overview-sec-metrics">
+            <div class="overview-sec-header">
+              <span class="overview-sec-label">上下文与用量</span>
+              ${queueNum > 0 ? `<span class="overview-queue-pill">队列 ${queueNum}</span>` : ''}
+            </div>
+            <div class="overview-meter-list">
+              <div class="overview-meter-row">
+                <span class="overview-meter-label">上下文</span>
+                <span class="overview-meter-pill" title="${escapeHtml(cw > 0 ? `上下文已用 ${cwLabelText} / ${formatCompactNumber(cw)} (${cwPct}%)` : `当前累计用量 ${cwLabelText}`)}">
+                  <span class="overview-meter-name">${escapeHtml(cwLabelText)}</span>
+                  <span class="overview-meter-val">${escapeHtml(cwValueText)}</span>
+                  <span class="overview-meter-bar ${cwLevelCls}" style="width:${cw > 0 ? cwPct : 0}%"></span>
+                </span>
+              </div>
+              <div class="overview-meter-row">
+                <span class="overview-meter-label">缓存命中</span>
+                <span class="overview-meter-pill" title="${escapeHtml(hasCache ? `缓存命中率 ${cacheHitText}` : '暂无缓存命中数据')}">
+                  <span class="overview-meter-name">缓存</span>
+                  <span class="overview-meter-val">${escapeHtml(cacheHitText)}</span>
+                  <span class="overview-meter-bar is-cache" style="width:${cachePct}%"></span>
+                </span>
+              </div>
+            </div>
+            <div class="overview-usage-foot">输入 ${escapeHtml(inText)} · 输出 ${escapeHtml(outText)}</div>
+          </div>
         </div>
       </div>
     `;

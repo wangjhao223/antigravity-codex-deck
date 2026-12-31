@@ -588,14 +588,21 @@
   flex-direction: column;
   width: 100%;
   max-height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: visible;
   border-radius: var(--r-lg);
   border: 1px solid var(--card-line);
   background: #ffffff;
   color: var(--fg);
   box-shadow: 0 4px 18px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.overview-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 
 .overview-float-card.is-overlay {
@@ -629,8 +636,53 @@
 }
 
 .overview-sec-head {
+  flex-shrink: 0;
+  position: relative;
+  z-index: var(--z-sticky);
   border-top: 0;
   padding-top: 10px;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+
+.overview-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.overview-worktree-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.overview-worktree-row .badge-worktree {
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.overview-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.popover-menu.overview-more-menu {
+  top: calc(100% + 6px);
+  bottom: auto;
+  right: 0;
+  left: auto;
+  min-width: 248px;
+  max-width: 320px;
+  max-height: 360px;
+  z-index: var(--z-popover);
+}
+
+.overview-more-menu .popover-item {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 9px;
 }
 
 .overview-sec-title-row,

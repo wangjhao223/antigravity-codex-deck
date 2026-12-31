@@ -1,5 +1,5 @@
 /**
- * Pure HTML renderers for the left sidebar, topbar, and global bottom status bar.
+ * Pure HTML renderers for the left sidebar and global bottom status bar.
  */
 ((global) => {
   'use strict';
@@ -28,6 +28,7 @@
         </div>
         <div class="sidebar-header-actions">
           <button type="button" class="mini-icon-btn" data-action="open-add-project" title="添加本地项目">${ICONS.folder}</button>
+          <button type="button" class="btn btn-ghost btn-icon sidebar-collapse-btn" data-action="toggle-left-sidebar" title="收起左侧边栏" aria-label="收起左侧边栏">${ICONS.panelLeft}</button>
           <button type="button" class="mini-icon-btn sidebar-close-btn" data-action="close-sidebar" title="关闭侧栏">${ICONS.close}</button>
         </div>
       </div>
@@ -204,148 +205,6 @@
       <button type="button" class="sidebar-footer-btn" data-action="open-archive-modal" title="查看已归档对话">${ICONS.archive}<span>归档</span>${archivedCount > 0 ? `<span class="sidebar-footer-badge">${archivedCount}</span>` : ''}</button>
       <button type="button" class="sidebar-footer-btn" data-action="open-cli-settings" title="Codex CLI 设置 (/settings)">${ICONS.settings}<span>设置</span></button>
       <button type="button" class="sidebar-footer-btn${isRestarting ? ' is-restarting' : ''}" data-action="restart-app" ${isRestarting ? 'disabled' : ''} title="重启 Codex Deck 并热加载">${ICONS.refresh}<span>重启</span></button>
-    `;
-  }
-
-  function renderTopbarHtml(state, options = {}) {
-    const thread = options.thread !== undefined ? options.thread : getActiveThread(state);
-    const project = options.project !== undefined ? options.project : getActiveProject(state);
-    const diffSummary = options.diffSummary !== undefined
-      ? options.diffSummary
-      : (state?.diff?.threadId === thread?.id ? state?.diff?.data?.summary : null);
-    const hasTurns = options.hasTurns !== undefined ? options.hasTurns : getActiveTurns(state).length > 0;
-    const sideChatRunning = options.sideChatRunning !== undefined ? options.sideChatRunning : hasAnyRunningSideChat(state);
-    const moreMenuOpen = state?.openDropdown === 'threadMore';
-    const cwdPath = thread?.cwd || project?.rootPath || '';
-    const isNarrow = state?.layoutMode === 'narrow';
-    const leftExpanded = isNarrow ? state?.sidebarOpen : !state?.sidebarCollapsed;
-    const titleText = thread
-      ? thread.title || '新对话'
-      : project ? `新对话 · ${project.name}` : 'Codex Deck';
-
-    const currentModel = thread ? (thread.model || 'default') : (state?.draft?.model || 'default');
-    const currentPerm = thread ? (thread.permissionMode || 'supervised') : (state?.draft?.permissionMode || 'supervised');
-
-    const diffBadgeText = diffSummary
-      ? `+${Number(diffSummary.additions || 0)} / -${Number(diffSummary.deletions || 0)}`
-      : '改动';
-
-    const moreItems = [];
-    if (thread?.providerThreadId) {
-      moreItems.push({
-        action: 'fork-current-thread',
-        icon: ICONS.branch,
-        label: '从当前进度创建分支',
-        desc: '保留原对话，创建独立分支 (/fork)',
-        disabled: thread.status === 'running' || thread.status === 'waiting_approval',
-      });
-      moreItems.push({
-        action: 'copy-resume',
-        icon: ICONS.terminal,
-        label: '复制 codex resume',
-        desc: '在终端中继续当前会话',
-        title: `codex resume ${thread.providerThreadId}`,
-      });
-    }
-    if (cwdPath) {
-      moreItems.push({
-        action: 'copy-cwd',
-        icon: ICONS.folder,
-        label: '复制工作目录路径',
-        desc: cwdPath,
-        dataPath: cwdPath,
-        title: cwdPath,
-      });
-    }
-    if (thread && hasTurns) {
-      moreItems.push({
-        action: 'copy-summary',
-        icon: ICONS.copy,
-        label: '复制当前对话摘要',
-        desc: '复制本会话要点摘要',
-      });
-    }
-
-    const moreMenuHtml = moreItems.length > 0
-      ? `
-        <div class="topbar-more-wrap ${moreMenuOpen ? 'is-open' : ''}">
-          <button
-            type="button"
-            class="btn btn-ghost btn-icon ${moreMenuOpen ? 'is-active-toggle' : ''}"
-            data-action="toggle-dropdown"
-            data-dropdown="threadMore"
-            aria-haspopup="menu"
-            aria-expanded="${moreMenuOpen ? 'true' : 'false'}"
-            title="更多会话操作"
-            aria-label="更多会话操作"
-          >${ICONS.more}</button>
-          ${moreMenuOpen
-            ? `
-              <div class="popover-menu is-align-right topbar-more-menu" role="menu">
-                ${moreItems.map((item) => `
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="popover-item ${item.disabled ? 'is-disabled' : ''}"
-                    ${item.disabled ? 'disabled' : ''}
-                    data-action="${escapeHtml(item.action)}"
-                    ${item.dataPath ? `data-path="${escapeHtml(item.dataPath)}"` : ''}
-                    title="${escapeHtml(item.title || item.desc || item.label)}"
-                  >
-                    <span class="popover-item-icon">${item.icon || ''}</span>
-                    <div class="popover-item-text">
-                      <span class="popover-item-label">${escapeHtml(item.label)}</span>
-                      ${item.desc ? `<span class="popover-item-desc">${escapeHtml(item.desc)}</span>` : ''}
-                    </div>
-                  </button>
-                `).join('')}
-              </div>
-            `
-            : ''}
-        </div>
-      `
-      : '';
-
-    const sideActive = state?.rightPanelOpen && state?.rightPanelTab === 'side';
-    const diffActive = state?.rightPanelOpen && state?.rightPanelTab === 'diff';
-    const projectsCount = Array.isArray(state?.projects) ? state.projects.length : 0;
-    const threadTitle = thread ? (thread.title || '新对话') : '新对话';
-
-    return `
-      <div class="topbar-left">
-        <button type="button" class="btn btn-ghost btn-icon ${leftExpanded ? 'is-active-toggle' : ''}" data-action="toggle-left-sidebar" title="${leftExpanded ? '收起左侧边栏' : '展开左侧边栏'}">${ICONS.panelLeft}</button>
-        ${isNarrow || state?.sidebarCollapsed
-          ? `<button type="button" class="btn btn-ghost btn-xs" data-action="new-thread" ${projectsCount ? '' : 'disabled'} title="新建对话">${ICONS.plus}<span class="topbar-btn-label">新建</span></button>`
-          : ''}
-        <div class="topbar-breadcrumb">
-          ${project
-            ? `<span class="topbar-crumb-project" title="${escapeHtml(cwdPath)}">${escapeHtml(project.name)}</span><span class="topbar-crumb-sep" aria-hidden="true">/</span>`
-            : ''}
-          <span class="topbar-title" title="${escapeHtml(titleText)}">${escapeHtml(threadTitle)}</span>
-          ${thread?.workspaceMode === 'worktree' && thread?.worktreeBranch
-            ? `<span class="badge badge-worktree">${escapeHtml(thread.worktreeBranch)}</span>`
-            : ''}
-          ${isNarrow
-            ? `<span class="badge badge-neutral" title="当前模型与权限">${escapeHtml(currentModel)} · ${escapeHtml(currentPerm)}</span>`
-            : ''}
-        </div>
-      </div>
-      <div class="topbar-right">
-        ${state?.sseStatus === 'reconnecting'
-          ? '<span class="badge badge-warn">重连中...</span>'
-          : ''}
-        ${!isNarrow && state?.codex?.mode === 'exec-fallback'
-          ? '<span class="badge badge-warn" title="app-server 不可用，已自动降级为 codex exec">兼容模式</span>'
-          : ''}
-        <button type="button" class="btn btn-xs ${thread?.goal ? 'btn-ghost topbar-goal-btn has-goal is-' + escapeHtml(getGoalStatusMeta(thread.goal.status).tone) : 'btn-ghost topbar-goal-btn'}" data-action="open-goal-modal" title="${thread?.goal ? `持续目标（${getGoalStatusMeta(thread.goal.status).label}）：${escapeHtml(thread.goal.objective)}` : '开启持续目标模式 (/goal)'}" aria-label="持续目标">${ICONS.target}${isNarrow ? '' : '<span class="topbar-btn-label">持续目标</span>'}${thread?.goal && (thread.goal.status === 'active' || thread.goal.status === 'paused') ? `<span class="goal-status-dot is-${escapeHtml(getGoalStatusMeta(thread.goal.status).tone)}"></span>` : ''}</button>
-        <div class="topbar-seg-group" role="group" aria-label="右侧工作区">
-          <button type="button" class="topbar-seg-btn ${sideActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="side" aria-pressed="${sideActive ? 'true' : 'false'}" title="侧边聊天 (/btw · 独立上下文不污染主对话)">${ICONS.sideChat}<span class="topbar-btn-label">侧边聊天</span>${sideChatRunning ? '<span class="cmd-status-dot is-running"></span>' : ''}</button>
-          ${thread
-            ? `<button type="button" class="topbar-seg-btn ${diffActive ? 'is-active' : ''}" data-action="toggle-right-tab" data-tab="diff" aria-pressed="${diffActive ? 'true' : 'false'}" title="查看文件改动与 Worktree">${ICONS.diff}<span class="topbar-btn-label">${escapeHtml(diffBadgeText)}</span></button>`
-            : ''}
-        </div>
-        ${moreMenuHtml}
-      </div>
     `;
   }
 
@@ -547,7 +406,6 @@
     buildSidebarChromeHtml,
     buildSidebarBodyHtml,
     renderSidebarFooterHtml,
-    renderTopbarHtml,
     renderGlobalStatusBarHtml,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

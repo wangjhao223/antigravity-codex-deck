@@ -42,7 +42,6 @@
     buildSidebarChromeHtml,
     buildSidebarBodyHtml,
     renderSidebarFooterHtml,
-    renderTopbarHtml,
     renderGlobalStatusBarHtml,
     // views/composer-view.js
     renderSlashMenuHtml,
@@ -913,7 +912,7 @@ const lastSig = {
   sidebar: '',
   sidebarFooter: '',
   globalStatusBar: '',
-  topbar: '',
+  floatingLeftControls: '',
   diagnostic: '',
   goalBanner: '',
   turnRail: '',
@@ -1711,7 +1710,7 @@ function mountShell() {
       </aside>
       <div id="left-sidebar-resizer" class="left-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调节左侧栏宽度" title="拖拽调节左侧栏宽度（双击恢复默认）"></div>
       <main class="main-pane floating-island">
-        <header id="topbar" class="topbar"></header>
+        <div id="floating-left-controls" class="floating-left-controls hidden"></div>
         <div id="diagnostic-banner" class="diagnostic-banner hidden"></div>
         <div id="goal-banner" class="goal-banner hidden"></div>
         <div id="chat-stage" class="chat-stage">
@@ -1760,7 +1759,7 @@ function mountShell() {
     sidebarFooter: document.getElementById('sidebar-footer'),
     leftResizer: document.getElementById('left-sidebar-resizer'),
     mainPane: rootEl.querySelector('.main-pane'),
-    topbar: document.getElementById('topbar'),
+    floatingLeftControls: document.getElementById('floating-left-controls'),
     diagnostic: document.getElementById('diagnostic-banner'),
     goalBanner: document.getElementById('goal-banner'),
     chatStage: document.getElementById('chat-stage'),
@@ -2201,11 +2200,9 @@ async function executePluginRestart() {
   restartConfirmOpen = false;
   isRestarting = true;
   const state = store.getState();
-  lastSig.topbar = '';
   lastSig.sidebarFooter = '';
   lastSig.globalStatusBar = '';
   lastSig.modal = '';
-  renderTopbar(state);
   renderSidebarFooter(state);
   renderGlobalStatusBar(state);
   renderModalLayer(state);
@@ -2257,10 +2254,8 @@ async function executePluginRestart() {
     } catch (err) {
       isRestarting = false;
       clearRestartSnapshot();
-      lastSig.topbar = '';
       lastSig.sidebarFooter = '';
       lastSig.globalStatusBar = '';
-      renderTopbar(store.getState());
       renderSidebarFooter(store.getState());
       renderGlobalStatusBar(store.getState());
       showToast(`重启失败：${err?.message || String(err)}`, 'error');
@@ -2280,10 +2275,8 @@ async function executePluginRestart() {
   } catch (err) {
     isRestarting = false;
     clearRestartSnapshot();
-    lastSig.topbar = '';
     lastSig.sidebarFooter = '';
     lastSig.globalStatusBar = '';
-    renderTopbar(store.getState());
     renderSidebarFooter(store.getState());
     renderGlobalStatusBar(store.getState());
     showToast(`重启失败：${err?.message || String(err)}`, 'error');
@@ -2433,7 +2426,6 @@ async function handleSaveGoal() {
     goalModal = null;
     lastSig.modal = '';
     lastSig.goalBanner = '';
-    lastSig.topbar = '';
     store.notify(true);
     showToast('持续目标已保存', 'success');
   } catch (err) {
@@ -2477,7 +2469,6 @@ async function handleClearGoal() {
     goalModal = null;
     lastSig.modal = '';
     lastSig.goalBanner = '';
-    lastSig.topbar = '';
     store.notify(true);
     showToast('已清除持续目标');
   } catch (err) {
@@ -3364,7 +3355,7 @@ function buildThreadSummaryText(state) {
 function renderAll(state) {
   renderSidebar(state);
   renderSidebarFooter(state);
-  renderTopbar(state);
+  renderFloatingLeftControls(state);
   renderDiagnosticBanner(state);
   renderGoalBanner(state);
   syncChatStageEmptyState(state);
@@ -3473,36 +3464,31 @@ function renderSidebar(state) {
   }
 }
 
-function renderTopbar(state) {
-  const thread = getActiveThread(state);
-  const project = getActiveProject(state);
-  const diffSummary = state.diff.threadId === thread?.id ? state.diff.data?.summary : null;
-  const hasTurns = getActiveTurns(state).length > 0;
-  const sideChatRunning = hasAnyRunningSideChat(state);
-  const moreMenuOpen = state.openDropdown === 'threadMore';
+function renderFloatingLeftControls(state) {
+  if (!els?.floatingLeftControls) return;
+  const shouldShow = state.layoutMode === 'narrow' || Boolean(state.sidebarCollapsed);
+  if (!shouldShow) {
+    els.floatingLeftControls.classList.add('hidden');
+    if (lastSig.floatingLeftControls !== 'hidden') {
+      els.floatingLeftControls.innerHTML = '';
+      lastSig.floatingLeftControls = 'hidden';
+    }
+    return;
+  }
 
-  const sig = JSON.stringify({
-    layoutMode: state.layoutMode,
-    sidebarCollapsed: state.sidebarCollapsed,
-    sidebarOpen: state.sidebarOpen,
-    rightPanelOpen: state.rightPanelOpen,
-    rightPanelTab: state.rightPanelTab,
-    isRestarting,
-    sideChatRunning,
-    sseStatus: state.sseStatus,
-    moreMenuOpen,
-    thread: thread ? [thread.id, thread.title, thread.cwd, thread.model, thread.permissionMode, thread.workspaceMode, thread.worktreeBranch, thread.providerThreadId, thread.status, thread.goal?.status || '', thread.goal?.objective || ''] : null,
-    project: project ? [project.id, project.name, project.rootPath] : null,
-    draft: [state.draft.model, state.draft.permissionMode],
-    codexMode: state.codex?.mode || '',
-    diffSummary,
-    hasTurns,
-  });
+  const isNarrow = state.layoutMode === 'narrow';
+  const leftExpanded = isNarrow ? Boolean(state.sidebarOpen) : !state.sidebarCollapsed;
+  const hasProjects = Array.isArray(state.projects) && state.projects.length > 0;
+  const sig = JSON.stringify({ isNarrow, leftExpanded, hasProjects });
+  els.floatingLeftControls.classList.remove('hidden');
+  if (sig === lastSig.floatingLeftControls) return;
+  lastSig.floatingLeftControls = sig;
 
-  if (sig === lastSig.topbar) return;
-  lastSig.topbar = sig;
-
-  els.topbar.innerHTML = renderTopbarHtml(state, { thread, project, diffSummary, hasTurns, sideChatRunning });
+  els.floatingLeftControls.innerHTML = `
+    <button type="button" class="floating-left-btn" data-action="toggle-left-sidebar" title="${leftExpanded ? '收起左侧边栏' : '展开左侧边栏'}" aria-label="${leftExpanded ? '收起左侧边栏' : '展开左侧边栏'}">${ICONS.panelLeft}</button>
+    <span class="floating-left-sep" aria-hidden="true"></span>
+    <button type="button" class="floating-left-btn" data-action="new-thread"${hasProjects ? '' : ' disabled'} title="新建对话" aria-label="新建对话">${ICONS.plus}<span>新建</span></button>
+  `;
 }
 
 function renderGoalBanner(state) {
@@ -3840,7 +3826,7 @@ function renderComposerControls(state) {
     currentServiceTier,
     currentReviewer,
     currentPermission,
-    openDropdown: state.openDropdown && state.openDropdown !== 'project' && state.openDropdown !== 'statusSubagents' && state.openDropdown !== 'statusTokens'
+    openDropdown: state.openDropdown && state.openDropdown !== 'project' && state.openDropdown !== 'statusSubagents' && state.openDropdown !== 'statusTokens' && state.openDropdown !== 'threadMore'
       ? state.openDropdown
       : null,
   });
@@ -3965,9 +3951,17 @@ function renderOverviewFloat(state) {
     }
   }
 
+  const moreMenuOpen = state.openDropdown === 'threadMore';
+  const hasTurns = turns.length > 0;
+
   const sig = JSON.stringify({
     threadId: thread?.id || '',
     threadStatus: thread?.status || '',
+    threadCwd: thread?.cwd || '',
+    providerThreadId: thread?.providerThreadId || '',
+    workspaceMode: thread?.workspaceMode || '',
+    worktreeBranch: thread?.worktreeBranch || '',
+    project: project ? [project.id, project.rootPath] : null,
     goal: thread?.goal ? [thread.goal.status || '', thread.goal.objective || ''] : null,
     rightPanelOpen: isRightOpen,
     rightPanelTab: state.rightPanelTab,
@@ -3976,6 +3970,8 @@ function renderOverviewFloat(state) {
     isMainPaneCompact,
     effectiveCollapsed,
     isOverlay,
+    moreMenuOpen,
+    hasTurns,
     telemetry,
     sideSessions: sideSessions.map((s) => [s?.id || '', s?.title || '', s?.status || '', Array.isArray(s?.turns) ? s.turns.length : 0]),
     diffSummary,
@@ -4000,6 +3996,8 @@ function renderOverviewFloat(state) {
     inspectedSubagentId,
     effectiveCollapsed,
     isOverlay,
+    moreMenuOpen,
+    hasTurns,
   });
 }
 
@@ -4812,12 +4810,12 @@ function bindGlobalEvents() {
       return;
     }
 
-    // Close open composer / topbar / status bar popover / slash menu when clicking outside
+    // Close open composer / overview / status bar popover / slash menu when clicking outside
     const stForOutside = store.getState();
     if (
       stForOutside.openDropdown
       && !target.closest('.pill-select-wrap')
-      && !target.closest('.topbar-more-wrap')
+      && !target.closest('.overview-more-wrap')
       && !target.closest('.gsb-popover-wrap')
     ) {
       stForOutside.openDropdown = null;
@@ -4848,7 +4846,7 @@ function bindGlobalEvents() {
     const action = actionEl.getAttribute('data-action');
     const state = store.getState();
 
-    if (state.openDropdown === 'threadMore' && actionEl.closest('.topbar-more-menu')) {
+    if (state.openDropdown === 'threadMore' && actionEl.closest('.overview-more-menu')) {
       state.openDropdown = null;
       store.notify(true);
     }
@@ -4937,9 +4935,16 @@ function bindGlobalEvents() {
         const autoCollapsed = Boolean(state.rightPanelOpen) || isMainPaneCompact;
         if (autoCollapsed) {
           state.overviewOverlayOpen = !state.overviewOverlayOpen;
+          if (!state.overviewOverlayOpen && state.openDropdown === 'threadMore') {
+            state.openDropdown = null;
+          }
           store.notify(true);
         } else {
-          store.setOverviewCollapsed(!state.overviewCollapsed);
+          const nextCollapsed = !state.overviewCollapsed;
+          if (nextCollapsed && state.openDropdown === 'threadMore') {
+            state.openDropdown = null;
+          }
+          store.setOverviewCollapsed(nextCollapsed);
           store.notify(true);
         }
         break;
