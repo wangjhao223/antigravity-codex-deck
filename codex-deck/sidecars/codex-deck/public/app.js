@@ -1715,32 +1715,34 @@ function mountShell() {
         <div id="diagnostic-banner" class="diagnostic-banner hidden"></div>
         <div id="goal-banner" class="goal-banner hidden"></div>
         <div id="chat-stage" class="chat-stage">
-          <div class="chat-body-wrap">
-            <div id="chat-scroll" class="chat-scroll">
-              <div id="chat-content" class="chat-content"></div>
+          <div class="chat-main-col">
+            <div class="chat-body-wrap">
+              <div id="chat-scroll" class="chat-scroll">
+                <div id="chat-content" class="chat-content"></div>
+              </div>
+              <nav id="turn-rail" class="turn-rail hidden" aria-label="回合导航"></nav>
             </div>
-            <nav id="turn-rail" class="turn-rail hidden" aria-label="回合导航"></nav>
-            <aside id="overview-float" class="overview-float-slot hidden" aria-label="会话概览浮窗"></aside>
+            <button id="scroll-bottom-btn" type="button" class="btn scroll-bottom-btn hidden">↓ 回到底部</button>
+            <div id="sticky-approval-dock" class="sticky-approval-dock hidden"></div>
+            <section id="composer-panel" class="composer-panel">
+              <div class="composer-card" id="composer-card">
+                <div id="slash-menu" class="slash-menu hidden" role="listbox" aria-label="斜杠命令"></div>
+                <div id="mention-menu" class="slash-menu hidden" role="listbox" aria-label="工作区文件引用"></div>
+                <div id="composer-context-strip" class="composer-context-strip"></div>
+                <div id="composer-queue-tray" class="composer-queue-tray hidden"></div>
+                <div id="composer-attachments" class="composer-attachments hidden"></div>
+                <input id="composer-file-input" type="file" multiple class="hidden">
+                <div class="composer-input-wrap">
+                  <textarea id="composer-input" class="composer-textarea" rows="1" placeholder="向 Codex 发送指令，输入 / 用命令，@ 引用文件，或粘贴/拖入文件..."></textarea>
+                </div>
+                <div class="composer-footer">
+                  <div id="composer-controls" class="composer-controls"></div>
+                  <div id="composer-actions" class="composer-actions"></div>
+                </div>
+              </div>
+            </section>
           </div>
-          <button id="scroll-bottom-btn" type="button" class="btn scroll-bottom-btn hidden">↓ 回到底部</button>
-          <div id="sticky-approval-dock" class="sticky-approval-dock hidden"></div>
-          <section id="composer-panel" class="composer-panel">
-            <div class="composer-card" id="composer-card">
-              <div id="slash-menu" class="slash-menu hidden" role="listbox" aria-label="斜杠命令"></div>
-              <div id="mention-menu" class="slash-menu hidden" role="listbox" aria-label="工作区文件引用"></div>
-              <div id="composer-context-strip" class="composer-context-strip"></div>
-              <div id="composer-queue-tray" class="composer-queue-tray hidden"></div>
-              <div id="composer-attachments" class="composer-attachments hidden"></div>
-              <input id="composer-file-input" type="file" multiple class="hidden">
-              <div class="composer-input-wrap">
-                <textarea id="composer-input" class="composer-textarea" rows="1" placeholder="向 Codex 发送指令，输入 / 用命令，@ 引用文件，或粘贴/拖入文件..."></textarea>
-              </div>
-              <div class="composer-footer">
-                <div id="composer-controls" class="composer-controls"></div>
-                <div id="composer-actions" class="composer-actions"></div>
-              </div>
-            </div>
-          </section>
+          <aside id="overview-float" class="overview-float-slot hidden" aria-label="会话概览浮窗"></aside>
         </div>
       </main>
       <div id="right-panel-resizer" class="right-panel-resizer hidden" role="separator" aria-orientation="vertical" aria-label="拖拽调节右侧栏宽度" title="拖拽调节右侧栏宽度（双击恢复默认）"></div>
