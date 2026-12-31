@@ -12,10 +12,14 @@
     getEffectiveDefaultModelSlug,
     getReasoningEffortOptionsForModel,
     getEffectiveDefaultReasoningEffort,
+    getActiveTurns,
+    getGoalStatusMeta,
     groupTurnEvents,
     collapseTurnBlocks,
     ICONS,
     formatWorkDuration,
+    formatDurationCompact,
+    formatCompactNumber,
     renderPopoverDropdown,
     renderThinkingInlineHtml,
     renderActivityGroupHtml,
@@ -357,6 +361,343 @@
     `;
   }
 
+  function getOverviewSubagentMeta(sa) {
+    const st = String(sa?.status || '').toLowerCase();
+    if (st === 'running' || st === 'inprogress' || st === 'in_progress' || st === 'pending' || st === 'pendinginit') {
+      return { key: 'running', rank: 0, dotCls: 'is-running', text: '运行中' };
+    }
+    if (st === 'failed' || st === 'error' || st === 'errored') {
+      return { key: 'failed', rank: 1, dotCls: 'is-fail', text: '失败' };
+    }
+    return { key: 'completed', rank: 2, dotCls: 'is-ok', text: '完成' };
+  }
+
+  function getOverviewTaskStatusMeta(status) {
+    switch (String(status || '').toLowerCase()) {
+      case 'running':
+        return { text: '执行中...', cls: 'is-running' };
+      case 'waiting_approval':
+        return { text: '等待审批', cls: 'is-warn' };
+      case 'completed':
+        return { text: '已完成', cls: 'is-ok' };
+      case 'aborted':
+        return { text: '已中止', cls: 'is-muted' };
+      case 'failed':
+        return { text: '失败', cls: 'is-fail' };
+      default:
+        return { text: '待命', cls: 'is-muted' };
+    }
+  }
+
+  function getLatestPlanSummary(turn) {
+    const events = Array.isArray(turn?.events) ? turn.events : [];
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (ev && ev.type === 'plan_update' && Array.isArray(ev.steps) && ev.steps.length > 0) {
+        let done = 0;
+        for (const s of ev.steps) {
+          const st = String(s?.status || '').toLowerCase();
+          if (st === 'completed' || st === 'done') done += 1;
+        }
+        return { done, total: ev.steps.length };
+      }
+    }
+    return null;
+  }
+
+  function renderOverviewFloatHtml({
+    state = null,
+    thread = null,
+    telemetry = null,
+    sideGroup = null,
+    diffSummary = null,
+    queueCount = 0,
+    inspectedSubagentId = '',
+    effectiveCollapsed = false,
+    isOverlay = false,
+  } = {}) {
+    const safeTelemetry = telemetry || {
+      turnsCount: 0,
+      subagents: [],
+      commands: { total: 0, running: 0, ok: 0, failed: 0 },
+      filesChangedCount: 0,
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0,
+        cacheHitRate: null,
+        contextWindow: 0,
+        lastTotalTokens: 0,
+      },
+    };
+    const rawSubagents = Array.isArray(safeTelemetry.subagents) ? safeTelemetry.subagents : [];
+    const sortedSubagents = rawSubagents
+      .map((sa, idx) => ({ sa, idx, meta: getOverviewSubagentMeta(sa) }))
+      .sort((a, b) => {
+        if (a.meta.rank !== b.meta.rank) return a.meta.rank - b.meta.rank;
+        return Number(b.sa?.ts || 0) - Number(a.sa?.ts || 0) || a.idx - b.idx;
+      });
+    const runningCount = sortedSubagents.filter((item) => item.meta.key === 'running').length;
+
+    if (effectiveCollapsed) {
+      const pillBadgeHtml = runningCount > 0
+        ? `<span class="cmd-status-dot is-running"></span><span class="overview-pill-badge is-running">子代理 ${runningCount}/${sortedSubagents.length}</span>`
+        : (sortedSubagents.length > 0
+            ? `<span class="overview-pill-badge">子代理 ${sortedSubagents.length}</span>`
+            : '');
+      return `
+        <button
+          type="button"
+          class="overview-float-pill"
+          data-action="toggle-overview-float"
+          title="展开概览浮窗"
+          aria-expanded="false"
+        >
+          ${ICONS.list}
+          <span class="overview-pill-label">概览</span>
+          ${pillBadgeHtml}
+        </button>
+      `;
+    }
+
+    // Section 1: Quick nav
+    const diffAdd = Number(diffSummary?.additions || 0);
+    const diffDel = Number(diffSummary?.deletions || 0);
+    const hasDiffStats = Boolean(diffSummary && (diffAdd > 0 || diffDel > 0 || Number(diffSummary.filesChanged || 0) > 0));
+    const filesChangedCount = Number(safeTelemetry.filesChangedCount || 0);
+    const diffRightHtml = hasDiffStats
+      ? `<span class="overview-nav-diff"><span class="overview-diff-add">+${diffAdd}</span><span class="overview-diff-del">-${diffDel}</span></span>`
+      : (filesChangedCount > 0
+          ? `<span class="overview-nav-meta">${filesChangedCount}</span>`
+          : ICONS.chevron);
+
+    const sideSessions = Array.isArray(sideGroup?.sessions) ? sideGroup.sessions : [];
+    const anySideRunning = sideSessions.some((s) => s?.status === 'running');
+    const meaningfulSideSessions = sideSessions.length > 1
+      ? sideSessions
+      : sideSessions.filter((s) => Array.isArray(s?.turns) && s.turns.length > 0);
+    const sideRightHtml = anySideRunning
+      ? '<span class="cmd-status-dot is-running"></span>'
+      : (meaningfulSideSessions.length > 0
+          ? `<span class="overview-nav-meta">${meaningfulSideSessions.length}</span>`
+          : ICONS.chevron);
+
+    const goal = thread?.goal || null;
+    const goalMeta = goal && typeof getGoalStatusMeta === 'function'
+      ? getGoalStatusMeta(goal.status)
+      : null;
+    const goalRightHtml = goalMeta
+      ? `<span class="overview-goal-tag is-${escapeHtml(goalMeta.tone)}">${escapeHtml(goalMeta.label)}</span>`
+      : ICONS.chevron;
+
+    // Section 2: Subagents
+    const subagentsBodyHtml = sortedSubagents.length === 0
+      ? '<div class="overview-empty-hint">暂无派生子代理</div>'
+      : `<div class="overview-subagent-list">
+          ${sortedSubagents.map(({ sa, meta }) => {
+            const hasId = Boolean(sa?.agentThreadId);
+            const isActiveInspect = hasId && inspectedSubagentId && inspectedSubagentId === sa.agentThreadId;
+            const statusText = meta.key === 'running'
+              ? '运行中'
+              : (meta.key === 'failed' ? '失败' : (sa?.model ? String(sa.model).replace(/^gpt-/i, '') : '完成'));
+            const statusCls = meta.key === 'running' ? 'is-running' : (meta.key === 'failed' ? 'is-fail' : '');
+            const rowTip = [
+              sa?.label || '子代理',
+              [sa?.model, sa?.reasoningEffort].filter(Boolean).join(' · '),
+              meta.text,
+              sa?.prompt || '',
+              hasId ? '点击查看子代理详情' : '',
+            ].filter(Boolean).join('\n');
+            return `
+              <button
+                type="button"
+                class="overview-list-row${hasId ? ' is-clickable' : ''}${isActiveInspect ? ' is-active' : ''}"
+                ${hasId ? `data-action="open-subagent" data-agent-thread-id="${escapeHtml(sa.agentThreadId)}" data-agent-label="${escapeHtml(sa.label || '子代理')}" data-agent-model="${escapeHtml(sa.model || '')}" data-agent-status="${meta.key}"` : 'disabled'}
+                title="${escapeHtml(rowTip)}"
+              >
+                <span class="cmd-status-dot ${meta.dotCls}"></span>
+                <span class="overview-item-name">${escapeHtml(sa?.label || '子代理')}</span>
+                <span class="overview-item-meta ${statusCls}">${escapeHtml(statusText)}</span>
+                ${hasId ? ICONS.chevron : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>`;
+
+    // Section 3: Side Chats
+    const visibleSideSessions = meaningfulSideSessions.slice(0, 5);
+    const sideChatsBodyHtml = visibleSideSessions.length === 0
+      ? '<div class="overview-empty-hint">点击 + 开启并行旁问</div>'
+      : `<div class="overview-sidechat-list">
+          ${visibleSideSessions.map((s, idx) => {
+            const titleText = s?.title || `侧边 ${idx + 1}`;
+            const isRunning = s?.status === 'running';
+            return `
+              <button
+                type="button"
+                class="overview-list-row is-clickable"
+                data-action="open-overview-side-chat"
+                data-side-chat-id="${escapeHtml(s.id || '')}"
+                title="${escapeHtml(titleText)}"
+              >
+                <span class="overview-row-icon">${ICONS.sideChat}</span>
+                <span class="overview-item-name">${escapeHtml(titleText)}</span>
+                ${isRunning ? '<span class="cmd-status-dot is-running"></span>' : ICONS.chevron}
+              </button>
+            `;
+          }).join('')}
+        </div>`;
+
+    // Section 4: Progress
+    const turns = state && typeof getActiveTurns === 'function' ? getActiveTurns(state) : [];
+    const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+    const effectiveStatus = thread?.status || latestTurn?.status || 'idle';
+    const taskMeta = getOverviewTaskStatusMeta(effectiveStatus);
+    const planSummary = getLatestPlanSummary(latestTurn);
+    const cmdAndFileCount = Number(safeTelemetry.commands?.total || 0) + filesChangedCount;
+    let durationSec = 0;
+    if (Number(latestTurn?.durationMs || 0) > 0) {
+      durationSec = Math.round(Number(latestTurn.durationMs) / 1000);
+    } else if (Number(latestTurn?.finishedAt || 0) > Number(latestTurn?.startedAt || 0)) {
+      durationSec = Math.round((Number(latestTurn.finishedAt) - Number(latestTurn.startedAt)) / 1000);
+    } else if ((effectiveStatus === 'running' || latestTurn?.status === 'running') && Number(latestTurn?.startedAt || 0) > 0) {
+      durationSec = Math.max(0, Math.round((Date.now() - Number(latestTurn.startedAt)) / 1000));
+    }
+    const durationText = durationSec > 0 ? formatDurationCompact(durationSec) : '—';
+
+    // Section 5: Context & Cache metrics
+    const usage = safeTelemetry.usage || {};
+    const totalTokens = Number(usage.totalTokens || 0);
+    const cw = Number(usage.contextWindow || 0);
+    const usedForCw = Number(usage.lastTotalTokens || totalTokens || 0);
+    const cwPct = cw > 0 ? Math.min(100, Math.round((usedForCw / cw) * 100)) : 0;
+    const cwLevelCls = cwPct >= 90 ? 'is-danger' : (cwPct >= 75 ? 'is-high' : '');
+    const cwLabelText = formatCompactNumber(usedForCw);
+    const cwValueText = cw > 0 ? `${cwPct}%` : '—';
+    const rawCache = usage.cacheHitRate;
+    const hasCache = rawCache !== null && rawCache !== undefined && Number.isFinite(Number(rawCache));
+    const cachePct = hasCache ? Math.min(100, Math.max(0, Math.round(Number(rawCache)))) : 0;
+    const cacheHitText = hasCache ? `${Number(rawCache).toFixed(1)}%` : '—';
+    const inText = formatCompactNumber(Number(usage.inputTokens || 0));
+    const outText = formatCompactNumber(Number(usage.outputTokens || 0));
+    const queueNum = Number(queueCount || 0);
+
+    return `
+      <div class="overview-float-card${isOverlay ? ' is-overlay' : ''}" role="region" aria-label="会话概览">
+        <div class="overview-sec overview-sec-head">
+          <div class="overview-sec-title-row">
+            <span class="overview-sec-title">概览</span>
+            <button
+              type="button"
+              class="overview-pin-btn${isOverlay ? ' is-active' : ''}"
+              data-action="toggle-overview-float"
+              title="收起概览浮窗"
+              aria-label="收起概览浮窗"
+              aria-expanded="true"
+            >${ICONS.pin}</button>
+          </div>
+          <div class="overview-nav-list">
+            <button type="button" class="overview-nav-row" data-action="open-overview-diff" title="打开改动审查">
+              <span class="overview-row-icon">${ICONS.diff}</span>
+              <span class="overview-item-name">改动审查</span>
+              ${diffRightHtml}
+            </button>
+            <button type="button" class="overview-nav-row" data-action="open-overview-side-chat-tab" title="打开侧边聊天">
+              <span class="overview-row-icon">${ICONS.sideChat}</span>
+              <span class="overview-item-name">侧边聊天</span>
+              ${sideRightHtml}
+            </button>
+            <button type="button" class="overview-nav-row" data-action="open-goal-modal" title="查看或设置持续目标">
+              <span class="overview-row-icon">${ICONS.target}</span>
+              <span class="overview-item-name">持续目标</span>
+              ${goalRightHtml}
+            </button>
+            <button type="button" class="overview-nav-row" data-action="open-cli-settings" title="打开 CLI 设置">
+              <span class="overview-row-icon">${ICONS.settings}</span>
+              <span class="overview-item-name">CLI 设置</span>
+              ${ICONS.chevron}
+            </button>
+          </div>
+        </div>
+
+        <div class="overview-sec overview-sec-subagents">
+          <div class="overview-sec-header">
+            <span class="overview-sec-label-group">
+              <span class="overview-sec-label">子代理</span>
+              <span class="overview-count-pill">${sortedSubagents.length}</span>
+            </span>
+            ${runningCount > 0 ? `<span class="overview-running-tag">${runningCount} 运行中</span>` : ''}
+          </div>
+          ${subagentsBodyHtml}
+        </div>
+
+        <div class="overview-sec overview-sec-sidechats">
+          <div class="overview-sec-header">
+            <span class="overview-sec-label-group">
+              <span class="overview-sec-label">侧边聊天</span>
+              <span class="overview-count-pill">${meaningfulSideSessions.length}</span>
+            </span>
+            <button
+              type="button"
+              class="overview-mini-add-btn"
+              data-action="new-overview-side-chat"
+              title="新建侧边聊天"
+              aria-label="新建侧边聊天"
+            >${ICONS.plus}</button>
+          </div>
+          ${sideChatsBodyHtml}
+        </div>
+
+        <div class="overview-sec overview-sec-progress">
+          <div class="overview-sec-header">
+            <span class="overview-sec-label">任务进度</span>
+            ${planSummary ? `<span class="overview-count-pill">计划 ${planSummary.done}/${planSummary.total}</span>` : ''}
+          </div>
+          <div class="overview-progress-status ${taskMeta.cls}">
+            ${effectiveStatus === 'running' ? '<span class="cmd-status-dot is-running"></span>' : ''}
+            <span>${escapeHtml(taskMeta.text)}</span>
+          </div>
+          <div class="overview-progress-meta">
+            <button
+              type="button"
+              class="overview-progress-link"
+              data-action="${filesChangedCount > 0 ? 'open-overview-diff' : 'scroll-latest-turn'}"
+              title="${filesChangedCount > 0 ? '点击查看改动审查' : '点击跳转至最新回合'}"
+            >工具调用 <span class="overview-num">${cmdAndFileCount}</span></button>
+            <span class="overview-progress-stat">用时 <span class="overview-num">${escapeHtml(durationText)}</span></span>
+          </div>
+        </div>
+
+        <div class="overview-sec overview-sec-metrics">
+          <div class="overview-sec-header">
+            <span class="overview-sec-label">上下文与用量</span>
+            ${queueNum > 0 ? `<span class="overview-queue-pill">队列 ${queueNum}</span>` : ''}
+          </div>
+          <div class="overview-meter-list">
+            <div class="overview-meter-row">
+              <span class="overview-meter-label">上下文</span>
+              <span class="overview-meter-pill" title="${escapeHtml(cw > 0 ? `上下文已用 ${cwLabelText} / ${formatCompactNumber(cw)} (${cwPct}%)` : `当前累计用量 ${cwLabelText}`)}">
+                <span class="overview-meter-name">${escapeHtml(cwLabelText)}</span>
+                <span class="overview-meter-val">${escapeHtml(cwValueText)}</span>
+                <span class="overview-meter-bar ${cwLevelCls}" style="width:${cw > 0 ? cwPct : 0}%"></span>
+              </span>
+            </div>
+            <div class="overview-meter-row">
+              <span class="overview-meter-label">缓存命中</span>
+              <span class="overview-meter-pill" title="${escapeHtml(hasCache ? `缓存命中率 ${cacheHitText}` : '暂无缓存命中数据')}">
+                <span class="overview-meter-name">缓存</span>
+                <span class="overview-meter-val">${escapeHtml(cacheHitText)}</span>
+                <span class="overview-meter-bar is-cache" style="width:${cachePct}%"></span>
+              </span>
+            </div>
+          </div>
+          <div class="overview-usage-foot">输入 ${escapeHtml(inText)} · 输出 ${escapeHtml(outText)}</div>
+        </div>
+      </div>
+    `;
+  }
+
   global.CodexDeck = Object.assign(global.CodexDeck || {}, {
     renderSideChatMessagesHtml,
     renderSubagentInspectorHtml,
@@ -365,5 +706,6 @@
     renderSideChatCtxText,
     renderSideChatShellHtml,
     renderRightDrawerHeaderHtml,
+    renderOverviewFloatHtml,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

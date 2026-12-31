@@ -9,6 +9,23 @@ const DIFF_VIEW_MODE_STORAGE_KEY = 'codex_deck_diff_view_mode';
 const DIFF_WRAP_STORAGE_KEY = 'codex_deck_diff_wrap';
 const DIFF_TREE_STORAGE_KEY = 'codex_deck_diff_tree';
 const NOTIFY_SOUND_STORAGE_KEY = 'codex_deck_notify_sound';
+const OVERVIEW_COLLAPSED_STORAGE_KEY = 'codex_deck_overview_collapsed';
+
+function loadOverviewCollapsed() {
+  try {
+    return global.localStorage?.getItem(OVERVIEW_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveOverviewCollapsed(collapsed) {
+  try {
+    global.localStorage?.setItem(OVERVIEW_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
 
 function loadNotifySound() {
   try {
@@ -173,6 +190,8 @@ function createAppStore() {
     rightPanelOpen: false,
     rightPanelUserToggled: false,
     rightPanelTab: 'side', // 'side' | 'diff' | 'preview' | 'subagent'
+    overviewCollapsed: loadOverviewCollapsed(),
+    overviewOverlayOpen: false,
     openDropdown: null, // 'project' | 'model' | 'effort' | 'permission' | null
     showArchived: false,
 
@@ -390,6 +409,14 @@ function createAppStore() {
       const next = Boolean(enabled);
       state.notifySound = next;
       saveNotifySound(next);
+      emit();
+    },
+
+    setOverviewCollapsed(collapsed) {
+      const next = Boolean(collapsed);
+      state.overviewCollapsed = next;
+      state.overviewOverlayOpen = false;
+      saveOverviewCollapsed(next);
       emit();
     },
 

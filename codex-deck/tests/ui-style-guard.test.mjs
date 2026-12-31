@@ -17,6 +17,9 @@ const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
 const markdownSrc = readFileSync(join(publicDir, 'markdown.js'), 'utf8');
 const diffSrc = readFileSync(join(publicDir, 'diff.js'), 'utf8');
 const stateSrc = readFileSync(join(publicDir, 'state.js'), 'utf8');
+const uiHelpersSrc = readFileSync(join(publicDir, 'views', 'ui-helpers.js'), 'utf8');
+const chatViewSrc = readFileSync(join(publicDir, 'views', 'chat-view.js'), 'utf8');
+const drawerViewSrc = readFileSync(join(publicDir, 'views', 'drawer-view.js'), 'utf8');
 
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
@@ -34,6 +37,17 @@ function loadStateApi() {
   const sandbox = { window: {} };
   sandbox.globalThis = sandbox.window;
   vm.runInNewContext(stateSrc, sandbox, { filename: 'state.js' });
+  return sandbox.window.CodexDeck;
+}
+
+function loadDrawerViewApi() {
+  const sandbox = { window: {} };
+  sandbox.globalThis = sandbox.window;
+  vm.runInNewContext(markdownSrc, sandbox, { filename: 'markdown.js' });
+  vm.runInNewContext(stateSrc, sandbox, { filename: 'state.js' });
+  vm.runInNewContext(uiHelpersSrc, sandbox, { filename: 'ui-helpers.js' });
+  vm.runInNewContext(chatViewSrc, sandbox, { filename: 'chat-view.js' });
+  vm.runInNewContext(drawerViewSrc, sandbox, { filename: 'drawer-view.js' });
   return sandbox.window.CodexDeck;
 }
 
@@ -173,6 +187,10 @@ test('CSS guard: braces balanced and typography/interaction redlines satisfied',
     '.file-preview-bar',
     '.file-preview-code',
     '.composer-queue-tray',
+    '.overview-float-card',
+    '.overview-float-pill',
+    '.overview-meter-pill',
+    '.overview-subagent-list',
   ];
   for (const selector of requiredPlanCSelectors) {
     assert.ok(cleanCss.includes(selector), `missing Plan C CSS selector: ${selector}`);
@@ -623,4 +641,126 @@ test('state.js: getThreadTelemetry deduplicates cumulative usage and sums per-tu
   assert.equal(resetTel.usage.cachedTokens, 1100);
   assert.equal(resetTel.usage.totalTokens, 1680);
   assert.equal(Math.round(resetTel.usage.cacheHitRate * 10) / 10, 78.6);
+});
+
+test('drawer-view.js: renderOverviewFloatHtml renders expanded card and collapsed pill with subagents, side chats, progress, and metrics', () => {
+  const { renderOverviewFloatHtml } = loadDrawerViewApi();
+  const baseState = {
+    activeThreadId: 't1',
+    threads: [{ id: 't1', status: 'running', goal: { status: 'active', objective: '完成概览浮窗' } }],
+    turnsByThread: new Map([
+      ['t1', [
+        {
+          id: 'turn-1',
+          status: 'running',
+          startedAt: Date.now() - 45_000,
+          events: [
+            {
+              type: 'plan_update',
+              steps: [
+                { step: '设计浮窗', status: 'completed' },
+                { step: '接入状态', status: 'in_progress' },
+                { step: '验证测试', status: 'pending' },
+              ],
+            },
+          ],
+        },
+      ]],
+    ]),
+  };
+  const telemetry = {
+    turnsCount: 1,
+    subagents: [
+      { agentThreadId: 'sa-done', label: '已完成代理', status: 'completed', model: 'gpt-5', ts: 100 },
+      { agentThreadId: 'sa-run', label: '运行中代理 <script>', status: 'running', model: 'gpt-5', ts: 200 },
+      { agentThreadId: 'sa-fail', label: '失败代理', status: 'failed', model: 'gpt-5', ts: 150 },
+    ],
+    commands: { total: 4, running: 1, ok: 3, failed: 0 },
+    filesChangedCount: 2,
+    usage: {
+      inputTokens: 12000,
+      outputTokens: 1500,
+      cachedTokens: 11448,
+      totalTokens: 13500,
+      cacheHitRate: 95.4,
+      contextWindow: 200000,
+      lastTotalTokens: 13500,
+    },
+  };
+  const sideGroup = {
+    sessions: [
+      { id: 'sc-1', title: '架构讨论', status: 'running', turns: [{ id: 'st-1' }] },
+      { id: 'sc-2', title: '性能排查', status: 'idle', turns: [] },
+    ],
+  };
+
+  // Expanded state
+  const expandedHtml = renderOverviewFloatHtml({
+    state: baseState,
+    thread: baseState.threads[0],
+    telemetry,
+    sideGroup,
+    diffSummary: { filesChanged: 2, additions: 18, deletions: 4 },
+    queueCount: 3,
+    inspectedSubagentId: 'sa-run',
+    effectiveCollapsed: false,
+    isOverlay: false,
+  });
+
+  assert.match(expandedHtml, /class="overview-float-card"/);
+  assert.match(expandedHtml, /data-action="open-overview-diff"/);
+  assert.match(expandedHtml, /\+18/);
+  assert.match(expandedHtml, /-4/);
+  assert.match(expandedHtml, /1 运行中/);
+  // Subagent ordering: running first, failed second, completed last; XSS escaped
+  const idxRun = expandedHtml.indexOf('data-agent-thread-id="sa-run"');
+  const idxFail = expandedHtml.indexOf('data-agent-thread-id="sa-fail"');
+  const idxDone = expandedHtml.indexOf('data-agent-thread-id="sa-done"');
+  assert.ok(idxRun > 0 && idxFail > idxRun && idxDone > idxFail, 'subagents must be ordered running -> failed -> completed');
+  assert.doesNotMatch(expandedHtml, /<script>/i);
+  assert.match(expandedHtml, /&lt;script&gt;/);
+  // Side chats, progress, plan, and meter pills
+  assert.match(expandedHtml, /data-action="open-overview-side-chat"/);
+  assert.match(expandedHtml, /架构讨论/);
+  assert.match(expandedHtml, /执行中\.\.\./);
+  assert.match(expandedHtml, /计划 1\/3/);
+  assert.match(expandedHtml, /工具调用 <span class="overview-num">6<\/span>/);
+  assert.match(expandedHtml, /队列 3/);
+  assert.match(expandedHtml, /overview-meter-pill/);
+  assert.match(expandedHtml, /95\.4%/);
+  assert.match(expandedHtml, /输入 12\.0k · 输出 1\.5k/);
+
+  // Overlay expanded state
+  const overlayHtml = renderOverviewFloatHtml({
+    state: baseState,
+    thread: baseState.threads[0],
+    telemetry,
+    sideGroup,
+    effectiveCollapsed: false,
+    isOverlay: true,
+  });
+  assert.match(overlayHtml, /class="overview-float-card is-overlay"/);
+
+  // Collapsed pill with running subagents
+  const collapsedRunningHtml = renderOverviewFloatHtml({
+    state: baseState,
+    thread: baseState.threads[0],
+    telemetry,
+    effectiveCollapsed: true,
+  });
+  assert.match(collapsedRunningHtml, /class="overview-float-pill"/);
+  assert.match(collapsedRunningHtml, /overview-pill-badge is-running">子代理 1\/3</);
+
+  // Collapsed pill with only completed subagents
+  const collapsedIdleHtml = renderOverviewFloatHtml({
+    state: baseState,
+    thread: baseState.threads[0],
+    telemetry: {
+      ...telemetry,
+      subagents: [{ agentThreadId: 'sa-done', label: '已完成代理', status: 'completed', ts: 100 }],
+    },
+    effectiveCollapsed: true,
+  });
+  assert.match(collapsedIdleHtml, /overview-pill-badge">子代理 1</);
+  assert.doesNotMatch(collapsedIdleHtml, /overview-pill-badge is-running/);
 });

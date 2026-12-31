@@ -60,6 +60,7 @@
     renderSideChatCtxText,
     renderSideChatShellHtml,
     renderRightDrawerHeaderHtml,
+    renderOverviewFloatHtml,
     // views/modals-view.js
     renderCliFeatureRowsHtml,
     renderGoalBannerHtml,
@@ -91,6 +92,8 @@ let restartConfirmOpen = false;
 let appAbortController = new AbortController();
 let layoutObserver = null;
 let workspaceUnsub = null;
+let prevRightPanelOpenForOverview = false;
+let isMainPaneCompact = false;
 
 const QUICK_REFRESH_STORAGE_KEY = 'codex_deck_quick_refresh_restore';
 const RESTORE_GLOBAL_KEY = '__CODEX_DECK_RESTORE_SNAPSHOT__';
@@ -914,6 +917,7 @@ const lastSig = {
   diagnostic: '',
   goalBanner: '',
   turnRail: '',
+  overviewFloat: '',
   approvals: '',
   composerContext: '',
   controls: '',
@@ -1716,6 +1720,7 @@ function mountShell() {
               <div id="chat-content" class="chat-content"></div>
             </div>
             <nav id="turn-rail" class="turn-rail hidden" aria-label="回合导航"></nav>
+            <aside id="overview-float" class="overview-float-slot hidden" aria-label="会话概览浮窗"></aside>
           </div>
           <button id="scroll-bottom-btn" type="button" class="btn scroll-bottom-btn hidden">↓ 回到底部</button>
           <div id="sticky-approval-dock" class="sticky-approval-dock hidden"></div>
@@ -1752,6 +1757,7 @@ function mountShell() {
     sidebarMain: document.getElementById('sidebar-main'),
     sidebarFooter: document.getElementById('sidebar-footer'),
     leftResizer: document.getElementById('left-sidebar-resizer'),
+    mainPane: rootEl.querySelector('.main-pane'),
     topbar: document.getElementById('topbar'),
     diagnostic: document.getElementById('diagnostic-banner'),
     goalBanner: document.getElementById('goal-banner'),
@@ -1759,6 +1765,7 @@ function mountShell() {
     chatScroll: document.getElementById('chat-scroll'),
     chatContent: document.getElementById('chat-content'),
     turnRail: document.getElementById('turn-rail'),
+    overviewFloat: document.getElementById('overview-float'),
     scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
     approvalDock: document.getElementById('sticky-approval-dock'),
     composerCard: document.getElementById('composer-card'),
@@ -1783,6 +1790,19 @@ function mountShell() {
 }
 
 function setupLayoutObserver() {
+  const updateMainPaneCompact = (measuredWidth) => {
+    const w = measuredWidth || els.mainPane?.clientWidth || rootEl.clientWidth || window.innerWidth;
+    const nextCompact = w < 880;
+    if (nextCompact !== isMainPaneCompact) {
+      isMainPaneCompact = nextCompact;
+      const state = store.getState();
+      if (!nextCompact && state.overviewOverlayOpen) {
+        state.overviewOverlayOpen = false;
+      }
+      renderOverviewFloat(state);
+    }
+  };
+
   const applyWidth = (width) => {
     const state = store.getState();
     const nextMode = width < 720 ? 'narrow' : 'wide';
@@ -1800,6 +1820,7 @@ function setupLayoutObserver() {
     }
     applyRightPanelWidth(state);
     applyLeftSidebarWidth(state);
+    updateMainPaneCompact();
   };
 
   applyWidth(rootEl.clientWidth || window.innerWidth);
@@ -1810,10 +1831,17 @@ function setupLayoutObserver() {
   if (typeof ResizeObserver !== 'undefined') {
     layoutObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        applyWidth(entry.contentRect.width);
+        if (entry.target === els.mainPane) {
+          updateMainPaneCompact(entry.contentRect.width);
+        } else {
+          applyWidth(entry.contentRect.width);
+        }
       }
     });
     layoutObserver.observe(rootEl);
+    if (els.mainPane) {
+      layoutObserver.observe(els.mainPane);
+    }
   } else {
     window.addEventListener('resize', () => applyWidth(window.innerWidth), {
       signal: appAbortController.signal,
@@ -3340,6 +3368,7 @@ function renderAll(state) {
   syncChatStageEmptyState(state);
   scheduleChatRender(state);
   renderTurnRail(state);
+  renderOverviewFloat(state);
   renderStickyApprovals(state);
   renderComposerContextStrip(state);
   renderComposerQueueTray(state);
@@ -3873,6 +3902,102 @@ function renderComposerActions(state) {
     codexReady,
     supportsSteer,
     hasProject,
+  });
+}
+
+function renderOverviewFloat(state) {
+  if (!els?.overviewFloat) return;
+  const isRightOpen = Boolean(state.rightPanelOpen);
+  if (isRightOpen && !prevRightPanelOpenForOverview) {
+    state.overviewOverlayOpen = false;
+  } else if (!isRightOpen && !isMainPaneCompact && state.overviewOverlayOpen) {
+    state.overviewOverlayOpen = false;
+  }
+  prevRightPanelOpenForOverview = isRightOpen;
+
+  const thread = getActiveThread(state);
+  const project = getActiveProject(state);
+  const turns = getActiveTurns(state);
+  const telemetry = getThreadTelemetry(state);
+
+  if (!thread && turns.length === 0 && telemetry.subagents.length === 0) {
+    els.overviewFloat.classList.add('hidden');
+    els.overviewFloat.classList.remove('is-expanded', 'is-collapsed', 'is-overlay-slot');
+    if (lastSig.overviewFloat !== 'hidden') {
+      els.overviewFloat.innerHTML = '';
+      lastSig.overviewFloat = 'hidden';
+    }
+    return;
+  }
+
+  const autoCollapsed = isRightOpen || isMainPaneCompact;
+  const isOverlay = autoCollapsed && Boolean(state.overviewOverlayOpen);
+  const effectiveCollapsed = autoCollapsed ? !isOverlay : Boolean(state.overviewCollapsed);
+
+  els.overviewFloat.classList.remove('hidden');
+  els.overviewFloat.classList.toggle('is-collapsed', effectiveCollapsed);
+  els.overviewFloat.classList.toggle('is-expanded', !effectiveCollapsed && !isOverlay);
+  els.overviewFloat.classList.toggle('is-overlay-slot', isOverlay);
+
+  const sideGroup = getActiveSideChatGroup(state);
+  const sideSessions = Array.isArray(sideGroup?.sessions) ? sideGroup.sessions : [];
+  const diffSummary = state.diff.threadId === thread?.id ? state.diff.data?.summary : null;
+  const queueList = thread?.id && Array.isArray(state.queues?.[thread.id]) ? state.queues[thread.id] : [];
+  const queueCount = queueList.length;
+  const inspectedSubagentId = isRightOpen && state.rightPanelTab === 'subagent' && subagentInspector.open
+    ? subagentInspector.agentThreadId
+    : '';
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  let latestPlanSig = '';
+  if (Array.isArray(latestTurn?.events)) {
+    for (let i = latestTurn.events.length - 1; i >= 0; i -= 1) {
+      const ev = latestTurn.events[i];
+      if (ev && ev.type === 'plan_update' && Array.isArray(ev.steps)) {
+        const done = ev.steps.filter((s) => {
+          const st = String(s?.status || '').toLowerCase();
+          return st === 'completed' || st === 'done';
+        }).length;
+        latestPlanSig = `${done}/${ev.steps.length}`;
+        break;
+      }
+    }
+  }
+
+  const sig = JSON.stringify({
+    threadId: thread?.id || '',
+    threadStatus: thread?.status || '',
+    goal: thread?.goal ? [thread.goal.status || '', thread.goal.objective || ''] : null,
+    rightPanelOpen: isRightOpen,
+    rightPanelTab: state.rightPanelTab,
+    overviewCollapsed: Boolean(state.overviewCollapsed),
+    overviewOverlayOpen: Boolean(state.overviewOverlayOpen),
+    isMainPaneCompact,
+    effectiveCollapsed,
+    isOverlay,
+    telemetry,
+    sideSessions: sideSessions.map((s) => [s?.id || '', s?.title || '', s?.status || '', Array.isArray(s?.turns) ? s.turns.length : 0]),
+    diffSummary,
+    queueCount,
+    inspectedSubagentId,
+    latestTurn: latestTurn
+      ? [latestTurn.id || '', latestTurn.status || '', latestTurn.durationMs || 0, latestTurn.startedAt || 0, latestTurn.finishedAt || 0, latestPlanSig]
+      : null,
+  });
+
+  if (sig === lastSig.overviewFloat) return;
+  lastSig.overviewFloat = sig;
+
+  els.overviewFloat.innerHTML = renderOverviewFloatHtml({
+    state,
+    thread,
+    project,
+    telemetry,
+    sideGroup,
+    diffSummary,
+    queueCount,
+    inspectedSubagentId,
+    effectiveCollapsed,
+    isOverlay,
   });
 }
 
@@ -4696,6 +4821,10 @@ function bindGlobalEvents() {
       stForOutside.openDropdown = null;
       store.notify(true);
     }
+    if (stForOutside.overviewOverlayOpen && !target.closest('#overview-float')) {
+      stForOutside.overviewOverlayOpen = false;
+      store.notify(true);
+    }
     if (slashMenu.open && !target.closest('#slash-menu') && target !== els.composerInput) {
       closeSlashMenu();
     }
@@ -4794,12 +4923,58 @@ function bindGlobalEvents() {
         }
         break;
       case 'open-subagent':
+        state.overviewOverlayOpen = false;
         openSubagentInspector({
           agentThreadId: actionEl.getAttribute('data-agent-thread-id') || '',
           label: actionEl.getAttribute('data-agent-label') || '',
           model: actionEl.getAttribute('data-agent-model') || '',
           status: actionEl.getAttribute('data-agent-status') || '',
         });
+        break;
+      case 'toggle-overview-float': {
+        const autoCollapsed = Boolean(state.rightPanelOpen) || isMainPaneCompact;
+        if (autoCollapsed) {
+          state.overviewOverlayOpen = !state.overviewOverlayOpen;
+          store.notify(true);
+        } else {
+          store.setOverviewCollapsed(!state.overviewCollapsed);
+          store.notify(true);
+        }
+        break;
+      }
+      case 'open-overview-diff':
+        state.overviewOverlayOpen = false;
+        resetSubagentInspector();
+        state.rightPanelUserToggled = true;
+        state.rightPanelOpen = true;
+        state.rightPanelTab = 'diff';
+        store.notify(true);
+        if (state.activeThreadId) {
+          refreshThreadDiff(state.activeThreadId);
+        }
+        break;
+      case 'open-overview-side-chat-tab':
+        state.overviewOverlayOpen = false;
+        openSideChatTab();
+        break;
+      case 'open-overview-side-chat': {
+        const sideChatId = actionEl.getAttribute('data-side-chat-id') || '';
+        state.overviewOverlayOpen = false;
+        if (sideChatId) {
+          handleSelectSideChat(sideChatId);
+        }
+        openSideChatTab();
+        break;
+      }
+      case 'new-overview-side-chat':
+        state.overviewOverlayOpen = false;
+        openSideChatTab();
+        void handleCreateSideChat();
+        break;
+      case 'scroll-latest-turn':
+        if (els.chatScroll) {
+          els.chatScroll.scrollTo({ top: els.chatScroll.scrollHeight, behavior: 'smooth' });
+        }
         break;
       case 'close-subagent-detail':
         closeSubagentInspector();
