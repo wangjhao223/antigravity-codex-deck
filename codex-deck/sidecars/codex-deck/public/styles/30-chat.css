@@ -2869,11 +2869,105 @@ summary.is-failed {
   opacity: 0.85;
 }
 
-.compaction-err {
-  max-width: 320px;
+.compaction-block-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.turn-error-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin-top: 10px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--err) 28%, var(--line));
+  background: color-mix(in srgb, var(--err) 7%, var(--card-bg));
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.turn-error-card.is-compact {
+  margin-top: 0;
+}
+
+.turn-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--err) 16%, transparent);
+}
+
+.turn-error-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--err);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.turn-error-head-left .ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.turn-error-title {
   white-space: nowrap;
-  font-weight: 400;
-  opacity: 0.9;
+}
+
+.turn-error-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.turn-error-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--err) 24%, var(--line));
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.turn-error-copy-btn .ui-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.turn-error-copy-btn:hover {
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+  border-color: color-mix(in srgb, var(--err) 38%, transparent);
+  color: var(--err);
+}
+
+.turn-error-body {
+  padding: 10px 12px;
+  color: var(--fg);
+  font-family: var(--cd-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+  max-height: 280px;
+  overflow-y: auto;
 }

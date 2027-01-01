@@ -133,6 +133,21 @@ function mapTurnStatus(status, hasError) {
   }
 }
 
+export function formatAppServerError(errObj, fallbackMsg = '') {
+  if (typeof errObj === 'string') {
+    return errObj.trim() || fallbackMsg;
+  }
+  if (errObj && typeof errObj === 'object') {
+    const message = typeof errObj.message === 'string' ? errObj.message.trim() : '';
+    const details = typeof errObj.additionalDetails === 'string' ? errObj.additionalDetails.trim() : '';
+    if (message && details && !message.includes(details)) {
+      return `${message}\n${details}`;
+    }
+    return message || details || fallbackMsg;
+  }
+  return fallbackMsg;
+}
+
 /**
  * Pure mapper from codex app-server JSON-RPC notifications into normalized Codex Deck events.
  * @param {{ method?: string, params?: Record<string, any> }} msg
@@ -314,9 +329,7 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
       } else if (item.type === 'contextCompaction') {
         state.compactionCompleted = true;
         const itemId = item.id || params.itemId || undefined;
-        const error =
-          item.error?.message ||
-          (typeof item.error === 'string' && item.error ? item.error : undefined);
+        const error = formatAppServerError(item.error, '') || undefined;
         const failed = item.status === 'failed' || Boolean(error);
         const status = failed ? 'failed' : 'completed';
         events.push(
@@ -333,8 +346,11 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
             ...(error ? { error } : {}),
           },
         };
-      } else if (item.error?.message) {
-        events.push(createEvent('status', { message: item.error.message }));
+      } else if (item.error) {
+        const errMsg = formatAppServerError(item.error, '');
+        if (errMsg) {
+          events.push(createEvent('status', { message: errMsg }));
+        }
       }
       return { events };
     }
@@ -391,10 +407,7 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
     }
 
     case 'error': {
-      const errMsg =
-        typeof params.error === 'string'
-          ? params.error
-          : params.error?.message || params.message || 'Unknown app-server error';
+      const errMsg = formatAppServerError(params.error, params.message || 'Unknown app-server error');
       if (params.willRetry) {
         events.push(createEvent('status', { message: `Retrying: ${errMsg}` }));
         return { events };
@@ -404,8 +417,7 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
 
     case 'turn/completed': {
       const turn = params.turn ?? {};
-      const errMsg =
-        typeof turn.error === 'string' ? turn.error : turn.error?.message || undefined;
+      const errMsg = formatAppServerError(turn.error, '') || undefined;
       const status = mapTurnStatus(turn.status, Boolean(errMsg));
       const turnDone = errMsg ? { status, error: errMsg } : { status };
       const result = { events, turnDone };

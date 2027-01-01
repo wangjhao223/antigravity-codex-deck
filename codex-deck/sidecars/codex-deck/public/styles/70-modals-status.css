@@ -248,6 +248,7 @@
   bottom: 20px;
   transform: translateX(-50%);
   z-index: var(--z-toast);
+  max-width: calc(100% - 32px);
   pointer-events: none;
 }
 
@@ -255,10 +256,14 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: min(560px, 100%);
   padding: 7px 14px;
-  border-radius: 999px;
+  border-radius: var(--r-lg);
   font-size: var(--text-xs);
   font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   background: var(--fg);
   color: var(--bg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);

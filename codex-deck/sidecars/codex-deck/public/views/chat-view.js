@@ -488,6 +488,30 @@
     return parts.join('');
   }
 
+  function renderTurnErrorCardHtml(errorText, { title = '执行失败', turnId = '', usageHtml = '', compact = false } = {}) {
+    const cleanText = String(errorText || '').trim();
+    const copyBtnHtml = cleanText
+      ? (turnId
+        ? `<button type="button" class="turn-error-copy-btn" data-action="copy-turn-error" data-turn-id="${escapeHtml(turnId)}" title="复制完整错误信息">${ICONS.copy}<span>复制</span></button>`
+        : `<button type="button" class="turn-error-copy-btn" data-action="copy-error-text" data-error-text="${escapeHtml(cleanText)}" title="复制完整错误信息">${ICONS.copy}<span>复制</span></button>`)
+      : '';
+    return `
+      <div class="turn-error-card${compact ? ' is-compact' : ''}" role="alert">
+        <div class="turn-error-head">
+          <div class="turn-error-head-left">
+            ${ICONS.alert || ICONS.close}
+            <span class="turn-error-title">${escapeHtml(title)}</span>
+          </div>
+          <div class="turn-error-head-right">
+            ${usageHtml}
+            ${copyBtnHtml}
+          </div>
+        </div>
+        ${cleanText ? `<div class="turn-error-body">${escapeHtml(cleanText)}</div>` : ''}
+      </div>
+    `;
+  }
+
   function renderCompactionDividerHtml(meta = {}) {
     const trigger = meta.trigger === 'auto' ? 'auto' : 'manual';
     const rawStatus = String(meta.status || 'completed').toLowerCase();
@@ -499,6 +523,7 @@
     const durationMs = startedAt > 0 && finishedAt > startedAt ? (finishedAt - startedAt) : 0;
     const deltaText = formatCompactionTokenDelta(meta.beforeTokens, meta.afterTokens);
     const errText = String(meta.error || '').trim();
+    const turnId = typeof meta.turnId === 'string' ? meta.turnId : '';
 
     let innerHtml = '';
     if (status === 'running') {
@@ -515,7 +540,6 @@
       innerHtml = `
         ${ICONS.alert || ICONS.close}
         <span class="compaction-label">上下文压缩失败</span>
-        ${errText ? `<span class="compaction-err" title="${escapeHtml(errText)}">${escapeHtml(errText)}</span>` : ''}
       `;
     } else if (status === 'aborted') {
       innerHtml = `
@@ -533,13 +557,23 @@
       `;
     }
 
-    return `
+    const dividerHtml = `
       <div class="compaction-divider is-${status}" role="status" aria-live="${status === 'running' ? 'polite' : 'off'}">
         <span class="compaction-line" aria-hidden="true"></span>
         <div class="compaction-pill is-${status}">${innerHtml}</div>
         <span class="compaction-line" aria-hidden="true"></span>
       </div>
     `;
+
+    if (status === 'failed' && errText) {
+      return `
+        <div class="compaction-block-wrap">
+          ${dividerHtml}
+          ${renderTurnErrorCardHtml(errText, { title: '压缩失败详情', turnId, compact: true })}
+        </div>
+      `;
+    }
+    return dividerHtml;
   }
 
   function resolveCompactionTurnMeta(turn) {
@@ -565,6 +599,7 @@
       }
     }
     return {
+      turnId: turn?.id || '',
       trigger: c.trigger || evTrigger || 'manual',
       status: turn.status || c.status || 'completed',
       startedAt: c.startedAt || turn.startedAt || evStarted || 0,
@@ -717,8 +752,12 @@
         </div>`
       : '';
 
-    const showStatusBadge = turn.status !== 'completed';
-    const showFooter = showStatusBadge || Boolean(usageHtml);
+    const isFailed = turn.status === 'failed';
+    const failedErrorCardHtml = isFailed
+      ? renderTurnErrorCardHtml(turn.error || '未知错误', { title: '执行失败', turnId: turn.id, usageHtml })
+      : '';
+    const showStatusBadge = turn.status !== 'completed' && !isFailed;
+    const showFooter = showStatusBadge;
 
     const turnAttachments = Array.isArray(turn.attachments) ? turn.attachments : [];
     const attachmentsHtml = turnAttachments.length > 0
@@ -763,6 +802,7 @@
         ${blocksHtml || (isTurnActive ? '<div class="activity-waiting"><span class="cmd-status-dot is-running"></span><span>正在等待 Codex 响应...</span></div>' : '')}
       </div>
       ${assistantFooterHtml}
+      ${failedErrorCardHtml}
       ${showFooter
         ? `<div class="turn-footer ${turn.status === 'completed' ? 'is-quiet' : ''}">
             ${showStatusBadge ? `<span class="badge ${statusBadgeCls}">${escapeHtml(statusText)}</span>` : '<span></span>'}
@@ -783,6 +823,7 @@
     renderThinkingInlineHtml,
     renderFoldedProcessTraceHtml,
     renderTurnBlocksWithProcessTraces,
+    renderTurnErrorCardHtml,
     renderCompactionDividerHtml,
     renderTurnInnerHtml,
   });

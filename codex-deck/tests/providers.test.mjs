@@ -16,6 +16,7 @@ import {
 } from '../sidecars/codex-deck/providers/codex-env.mjs';
 import {
   CodexAppServerAdapter,
+  formatAppServerError,
   normalizeAppServerNotification,
   normalizeAppServerRequest,
   normalizeModelRecord,
@@ -413,6 +414,88 @@ test('normalizeAppServerNotification maps streaming, fallback, usage, error, and
     ctx,
   );
   assert.deepEqual(doneFailed.turnDone, { status: 'failed', error: 'Boom' });
+
+  // additionalDetails preserved cleanly without duplicating when already inside message
+  assert.equal(formatAppServerError('  trimmed  ', 'fallback'), 'trimmed');
+  assert.equal(formatAppServerError({ message: '   ', additionalDetails: 'details only' }), 'details only');
+  assert.equal(formatAppServerError(null, 'fallback msg'), 'fallback msg');
+
+  const fatalWithDetails = normalizeAppServerNotification(
+    {
+      method: 'error',
+      params: {
+        willRetry: false,
+        error: {
+          message: 'unexpected status 502 Bad Gateway',
+          additionalDetails: 'upstream connect error: reset by peer',
+        },
+      },
+    },
+    ctx,
+  );
+  assert.equal(
+    fatalWithDetails.error,
+    'unexpected status 502 Bad Gateway\nupstream connect error: reset by peer',
+  );
+
+  const fatalDupDetails = normalizeAppServerNotification(
+    {
+      method: 'error',
+      params: {
+        willRetry: false,
+        error: {
+          message: 'HTTP 502: upstream timeout',
+          additionalDetails: 'upstream timeout',
+        },
+      },
+    },
+    ctx,
+  );
+  assert.equal(fatalDupDetails.error, 'HTTP 502: upstream timeout');
+
+  const doneFailedDetails = normalizeAppServerNotification(
+    {
+      method: 'turn/completed',
+      params: {
+        turn: {
+          id: 'turn_2',
+          status: 'failed',
+          error: {
+            message: 'Request failed',
+            additionalDetails: 'status=502 body=<html>Bad Gateway</html>',
+          },
+        },
+      },
+    },
+    ctx,
+  );
+  assert.deepEqual(doneFailedDetails.turnDone, {
+    status: 'failed',
+    error: 'Request failed\nstatus=502 body=<html>Bad Gateway</html>',
+  });
+
+  const compactionFailedDetails = normalizeAppServerNotification(
+    {
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'cmp_1',
+          type: 'contextCompaction',
+          status: 'failed',
+          error: {
+            message: 'Compaction failed',
+            additionalDetails: 'context window exceeded',
+          },
+        },
+      },
+    },
+    ctx,
+  );
+  assert.equal(compactionFailedDetails.events[0].error, 'Compaction failed\ncontext window exceeded');
+  assert.deepEqual(compactionFailedDetails.compactionDone, {
+    status: 'failed',
+    error: 'Compaction failed\ncontext window exceeded',
+  });
 });
 
 test('normalizeAppServerRequest maps command, network, file_change, permissions, and legacy approvals', () => {

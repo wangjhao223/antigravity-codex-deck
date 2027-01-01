@@ -793,3 +793,59 @@ test('drawer-view.js: renderOverviewFloatHtml renders expanded card and collapse
   assert.doesNotMatch(menuHtml, /<xss>/);
   assert.match(menuHtml, /class="overview-card-body"/);
 });
+
+test('error display guard: failed turns and compactions render full untruncated escaped error cards', () => {
+  const api = loadDrawerViewApi();
+  const longError = 'unexpected status 502 Bad Gateway: upstream connect error or disconnect/reset before headers <script>alert(1)</script>\nadditional detail line with very_long_token_without_spaces_1234567890';
+  const failedTurnHtml = api.renderTurnInnerHtml(
+    {
+      id: 'turn-err-1',
+      status: 'failed',
+      prompt: 'hi',
+      error: longError,
+      events: [],
+      usage: { inputTokens: 120, outputTokens: 10 },
+    },
+    [],
+    { threads: [], activeThreadId: null, codex: { available: true } },
+  );
+
+  assert.match(failedTurnHtml, /class="turn-error-card"/);
+  assert.doesNotMatch(failedTurnHtml, /badge-error/);
+  assert.match(failedTurnHtml, /data-action="copy-turn-error"/);
+  assert.match(failedTurnHtml, /data-turn-id="turn-err-1"/);
+  assert.match(failedTurnHtml, /in 120 \/ out 10/);
+  assert.match(failedTurnHtml, /upstream connect error or disconnect\/reset before headers &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(failedTurnHtml, /very_long_token_without_spaces_1234567890/);
+  assert.doesNotMatch(failedTurnHtml, /<script>alert\(1\)<\/script>/);
+  assert.equal((failedTurnHtml.match(/class="turn-error-card/g) || []).length, 1);
+
+  const manualCompactionHtml = api.renderTurnInnerHtml(
+    {
+      id: 'turn-cmp-err',
+      kind: 'compaction',
+      status: 'failed',
+      error: longError,
+      events: [],
+    },
+    [],
+    { threads: [], activeThreadId: null, codex: { available: true } },
+  );
+  assert.match(manualCompactionHtml, /class="compaction-block-wrap"/);
+  assert.match(manualCompactionHtml, /上下文压缩失败/);
+  assert.doesNotMatch(manualCompactionHtml, /class="compaction-err"/);
+  assert.match(manualCompactionHtml, /class="turn-error-card is-compact"/);
+  assert.match(manualCompactionHtml, /data-action="copy-turn-error"/);
+  assert.match(manualCompactionHtml, /data-turn-id="turn-cmp-err"/);
+  assert.match(manualCompactionHtml, /very_long_token_without_spaces_1234567890/);
+  assert.doesNotMatch(manualCompactionHtml, /<script>alert\(1\)<\/script>/);
+
+  const inlineCompactionHtml = api.renderCompactionDividerHtml({
+    trigger: 'auto',
+    status: 'failed',
+    error: 'auto compact failed <img src=x onerror=alert(1)>',
+  });
+  assert.match(inlineCompactionHtml, /data-action="copy-error-text"/);
+  assert.match(inlineCompactionHtml, /auto compact failed &lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(inlineCompactionHtml, /<img src=x/);
+});

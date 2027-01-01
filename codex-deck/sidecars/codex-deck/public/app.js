@@ -1965,10 +1965,11 @@ function showToast(message, type = 'info', options = null) {
   state.toast = { message, type, jumpThreadId };
   renderToast(state);
   if (toastTimer) clearTimeout(toastTimer);
+  const durationMs = (jumpThreadId || type === 'error') ? 4500 : 2400;
   toastTimer = setTimeout(() => {
     state.toast = null;
     renderToast(store.getState());
-  }, jumpThreadId ? 4500 : 2400);
+  }, durationMs);
 }
 
 async function copyText(text, successMsg = '已复制到剪贴板') {
@@ -5570,6 +5571,27 @@ function bindGlobalEvents() {
         const replyText = extractTurnReplyText(turn);
         if (replyText) {
           await copyText(replyText, '已复制回复内容');
+          flashCopyFeedback(actionEl);
+        }
+        break;
+      }
+      case 'copy-turn-error': {
+        const tid = actionEl.getAttribute('data-turn-id');
+        const turns = getActiveTurns(state);
+        const turn = turns.find((item) => item.id === tid);
+        const errorText = String(
+          turn?.error || turn?.compaction?.error || actionEl.getAttribute('data-error-text') || ''
+        ).trim();
+        if (errorText) {
+          await copyText(errorText, '已复制完整错误信息');
+          flashCopyFeedback(actionEl);
+        }
+        break;
+      }
+      case 'copy-error-text': {
+        const errorText = String(actionEl.getAttribute('data-error-text') || '').trim();
+        if (errorText) {
+          await copyText(errorText, '已复制完整错误信息');
           flashCopyFeedback(actionEl);
         }
         break;

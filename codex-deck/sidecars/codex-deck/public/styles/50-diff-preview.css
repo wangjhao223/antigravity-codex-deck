@@ -317,7 +317,10 @@
   border-radius: var(--r-md);
   font-size: var(--text-xs);
   line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
+  user-select: text;
 }
 
 .inline-alert-error {
