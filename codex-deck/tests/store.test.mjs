@@ -243,6 +243,12 @@ describe('store', () => {
     assert.equal(thirdRead.getTurns('t-running')[1].status, 'failed');
   });
 
+  it('accepts string dataDir defensively without falling back to default user dir', () => {
+    const dataDir = makeTempDir();
+    const store = createStore(dataDir);
+    assert.equal(store.getDataDir(), dataDir);
+  });
+
   it('rejects path-traversal thread IDs', () => {
     const dataDir = makeTempDir();
     const store = createStore({ dataDir });

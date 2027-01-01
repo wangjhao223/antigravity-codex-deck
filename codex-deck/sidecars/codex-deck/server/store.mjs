@@ -65,7 +65,11 @@ function safeThreadFilePath(threadsDir, threadId) {
   return target;
 }
 
-export function createStore({ dataDir = getDefaultDataDir() } = {}) {
+export function createStore(options = {}) {
+  const dataDir =
+    typeof options === 'string' && options.trim()
+      ? options.trim()
+      : options?.dataDir || getDefaultDataDir();
   const resolvedDataDir = resolve(dataDir);
   const indexPath = join(resolvedDataDir, 'index.json');
   const threadsDir = join(resolvedDataDir, 'threads');

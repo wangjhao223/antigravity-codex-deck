@@ -512,7 +512,8 @@ describe('orchestrator compaction lifecycle, recovery, and undo/fork safety', ()
   function setup({ providerOverrides = {} } = {}) {
     const dataDir = makeTempDir('codex-deck-data-');
     const projDir = makeTempDir('codex-deck-proj-');
-    const store = createStore(dataDir);
+    const store = createStore({ dataDir });
+    assert.equal(store.getDataDir(), dataDir);
     const bus = createMockBus();
     let globalHandler = null;
     const calls = { compact: [], revert: [], fork: [] };
@@ -694,7 +695,8 @@ describe('orchestrator compaction lifecycle, recovery, and undo/fork safety', ()
 
   it('reconciles stale compacting thread and running compaction turn on startup recovery', async () => {
     const dataDir = makeTempDir('codex-deck-recover-');
-    const store = createStore(dataDir);
+    const store = createStore({ dataDir });
+    assert.equal(store.getDataDir(), dataDir);
     store.saveThread({
       id: 'th-stale',
       projectId: 'p-1',
