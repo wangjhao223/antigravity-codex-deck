@@ -118,6 +118,21 @@
   color: var(--err);
 }
 
+.composer-compacting-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--pri) 26%, var(--line));
+  background: color-mix(in srgb, var(--pri) 9%, var(--card-bg));
+  color: color-mix(in srgb, var(--pri) 88%, var(--fg));
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .composer-ctx-track {
   width: 44px;
   height: 5px;

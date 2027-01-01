@@ -87,6 +87,48 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
   const threadQueues = new Map(); // threadId -> QueuedTurnItem[]
   let shutdownPromise = null;
 
+  function reconcileCompactionState() {
+    const now = Date.now();
+    const allThreads = store.listThreads({ includeArchived: true });
+    for (const thread of allThreads) {
+      if (thread.compacting) {
+        store.saveThread({
+          ...thread,
+          compacting: false,
+          updatedAt: now,
+        });
+      }
+      const turns = store.getTurns(thread.id);
+      for (const turn of turns) {
+        if (
+          turn.kind === 'compaction' &&
+          (turn.status === 'running' || turn.compaction?.status === 'running')
+        ) {
+          store.updateTurn(
+            thread.id,
+            turn.id,
+            (t) => {
+              const finishedAt = t.compaction?.finishedAt ?? t.finishedAt ?? now;
+              if (t.status === 'running') {
+                t.status = 'aborted';
+                t.finishedAt = finishedAt;
+              }
+              t.compaction = {
+                ...(t.compaction || {}),
+                status: 'aborted',
+                finishedAt,
+                ...(t.error ? { error: t.error } : {}),
+              };
+            },
+            { defer: false }
+          );
+        }
+      }
+    }
+  }
+
+  reconcileCompactionState();
+
   function cloneQueueItem(item) {
     return {
       ...item,
@@ -131,6 +173,42 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
           store.saveThread(existing);
         }
         bus.broadcast('thread_goal_cleared', { threadId: localThreadId });
+      } else if (msg.method === 'thread/tokenUsage/updated') {
+        const usage = msg.params?.usage;
+        if (!usage || typeof usage !== 'object') return;
+        const turns = store.getTurns(localThreadId);
+        const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+        if (!latestTurn) return;
+        const updatedTurn = store.updateTurn(
+          localThreadId,
+          latestTurn.id,
+          (t) => {
+            t.usage = usage;
+            if (t.kind === 'compaction') {
+              const afterTok = Number(usage.lastTotalTokens || usage.totalTokens || 0);
+              const existingMeta =
+                t.compaction && typeof t.compaction === 'object' ? t.compaction : {};
+              t.compaction = {
+                ...existingMeta,
+                ...(afterTok > 0 ? { afterTokens: afterTok } : {}),
+                ...(usage.contextWindow > 0 ? { contextWindow: usage.contextWindow } : {}),
+              };
+            }
+          },
+          { defer: false }
+        );
+        if (updatedTurn) {
+          bus.broadcast('turn_updated', {
+            threadId: localThreadId,
+            turnId: updatedTurn.id,
+            ...(updatedTurn.kind ? { kind: updatedTurn.kind } : {}),
+            status: updatedTurn.status,
+            usage: updatedTurn.usage,
+            ...(updatedTurn.compaction ? { compaction: updatedTurn.compaction } : {}),
+            ...(updatedTurn.startedAt ? { startedAt: updatedTurn.startedAt } : {}),
+            ...(updatedTurn.finishedAt ? { finishedAt: updatedTurn.finishedAt } : {}),
+          });
+        }
       }
     });
   }
@@ -205,6 +283,7 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
 
     const resolvedError = error || (finalStatus === 'failed' ? active.lastError : undefined);
     const finishedAt = Date.now();
+    let synthesizedEndEvent = null;
     const updatedTurn = store.updateTurn(
       threadId,
       turnId,
@@ -213,14 +292,46 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
         t.finishedAt = finishedAt;
         if (resolvedError) t.error = resolvedError;
         if (usage) t.usage = usage;
+        if (t.kind === 'compaction') {
+          const prevMeta = t.compaction && typeof t.compaction === 'object' ? t.compaction : {};
+          const afterTok = usage ? Number(usage.lastTotalTokens || usage.totalTokens || 0) : 0;
+          t.compaction = {
+            ...prevMeta,
+            status: finalStatus,
+            finishedAt,
+            ...(afterTok > 0 ? { afterTokens: afterTok } : {}),
+            ...(usage?.contextWindow > 0 ? { contextWindow: usage.contextWindow } : {}),
+            ...(resolvedError ? { error: resolvedError } : { error: null }),
+          };
+          const hasEndEvent =
+            Boolean(active.sawCompactionEnd) ||
+            (Array.isArray(t.events) && t.events.some((ev) => ev?.type === 'compaction_end'));
+          if (!hasEndEvent) {
+            synthesizedEndEvent = {
+              id: randomUUID(),
+              ts: finishedAt,
+              type: 'compaction_end',
+              trigger: t.compaction.trigger || 'manual',
+              status: finalStatus,
+              ...(resolvedError ? { error: resolvedError } : {}),
+            };
+            if (!Array.isArray(t.events)) t.events = [];
+            t.events.push(synthesizedEndEvent);
+          }
+        }
       },
       { defer: false }
     );
+
+    if (synthesizedEndEvent) {
+      bus.broadcast('turn_event', { threadId, turnId, event: synthesizedEndEvent });
+    }
 
     const thread = store.getThread(threadId);
     let updatedThread = thread;
     if (thread) {
       thread.status = finalStatus === 'failed' ? 'error' : 'idle';
+      thread.compacting = false;
       thread.updatedAt = finishedAt;
       updatedThread = store.saveThread(thread);
     }
@@ -228,8 +339,10 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     bus.broadcast('turn_updated', {
       threadId,
       turnId,
+      ...(updatedTurn?.kind ? { kind: updatedTurn.kind } : {}),
       status: finalStatus,
-      usage: updatedTurn?.usage,
+      ...(updatedTurn?.usage ? { usage: updatedTurn.usage } : {}),
+      ...(updatedTurn?.compaction ? { compaction: updatedTurn.compaction } : {}),
       finishedAt,
       ...(resolvedError ? { error: resolvedError } : {}),
     });
@@ -1457,12 +1570,20 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
               t.status = 'aborted';
               t.finishedAt = now;
             }
+            if (t.kind === 'compaction') {
+              t.compaction = {
+                ...(t.compaction || {}),
+                status: 'aborted',
+                finishedAt: now,
+              };
+            }
           },
           { defer: false }
         );
 
         if (thread) {
           thread.status = 'idle';
+          thread.compacting = false;
           thread.updatedAt = now;
           store.saveThread(thread);
         }
@@ -2040,13 +2161,210 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
     if (!thread) {
       throw httpError(404, 'Thread not found', 'THREAD_NOT_FOUND');
     }
-    if (activeTurns.has(threadId)) {
+    if (
+      activeTurns.has(threadId) ||
+      thread.status === 'running' ||
+      thread.status === 'waiting_approval'
+    ) {
       throw httpError(409, '对话正在执行中，请等待本轮完成后再压缩上下文', 'TURN_ALREADY_RUNNING');
+    }
+    if (!thread.providerThreadId) {
+      throw httpError(400, '当前对话尚未启动 Codex 会话，无需压缩', 'NO_PROVIDER_THREAD');
     }
     if (typeof provider.compactThread !== 'function') {
       throw httpError(501, '当前驱动不支持 /compact 上下文压缩', 'UNSUPPORTED');
     }
-    return provider.compactThread({ thread });
+
+    const existingTurns = store.getTurns(threadId);
+    let beforeTokens = 0;
+    let contextWindow = 0;
+    for (let i = existingTurns.length - 1; i >= 0; i -= 1) {
+      const usage = existingTurns[i]?.usage;
+      if (!usage) continue;
+      if (beforeTokens <= 0) {
+        const tok = Number(usage.lastTotalTokens || usage.totalTokens || 0);
+        if (tok > 0) beforeTokens = tok;
+      }
+      if (contextWindow <= 0) {
+        const cw = Number(usage.contextWindow || 0);
+        if (cw > 0) contextWindow = cw;
+      }
+      if (beforeTokens > 0 && contextWindow > 0) break;
+    }
+
+    const now = Date.now();
+    const turnId = randomUUID();
+    const startEvent = {
+      id: randomUUID(),
+      ts: now,
+      type: 'compaction_start',
+      trigger: 'manual',
+      ...(beforeTokens > 0 ? { beforeTokens } : {}),
+    };
+    const compactionMeta = {
+      trigger: 'manual',
+      status: 'running',
+      beforeTokens: beforeTokens > 0 ? beforeTokens : null,
+      afterTokens: null,
+      contextWindow: contextWindow > 0 ? contextWindow : null,
+      startedAt: now,
+      finishedAt: null,
+      error: null,
+    };
+    const turn = {
+      id: turnId,
+      threadId,
+      kind: 'compaction',
+      prompt: '',
+      model: thread.model || 'default',
+      status: 'running',
+      startedAt: now,
+      events: [startEvent],
+      compaction: compactionMeta,
+    };
+
+    const savedThread = store.saveThread({
+      ...thread,
+      status: 'running',
+      compacting: true,
+      updatedAt: now,
+    });
+    const savedTurn = store.appendTurn(threadId, turn);
+
+    let latestCompaction = { ...compactionMeta };
+    const active = {
+      threadId,
+      turnId,
+      isCompaction: true,
+      providerTurnId: null,
+      abortRequested: false,
+      startCompleted: false,
+      settled: false,
+      lastError: null,
+      sawCompactionEnd: false,
+    };
+    activeTurns.set(threadId, active);
+
+    bus.broadcast('turn_started', { threadId, turn: savedTurn });
+    bus.broadcast('thread_updated', { thread: savedThread });
+
+    try {
+      await provider.compactThread({
+        thread: savedThread,
+        turnId,
+        onProviderTurnId(providerTurnId) {
+          if (!providerTurnId || active.settled) return;
+          active.providerTurnId = providerTurnId;
+          store.updateTurn(threadId, turnId, { providerTurnId }, { defer: false });
+          if (active.abortRequested) {
+            const latest = store.getThread(threadId) || savedThread;
+            Promise.resolve(
+              provider.abortTurn({ thread: latest, providerTurnId })
+            ).catch(() => {});
+          }
+        },
+        onEvent(rawEvent) {
+          if (active.settled || !rawEvent) return;
+          if (rawEvent.type === 'compaction_start') return;
+          let event;
+          if (rawEvent.type === 'compaction_end') {
+            active.sawCompactionEnd = true;
+            const afterTokens = Number(latestCompaction.afterTokens || 0);
+            event = {
+              id: rawEvent.id || randomUUID(),
+              ts: rawEvent.ts ?? Date.now(),
+              ...rawEvent,
+              trigger: 'manual',
+              ...(beforeTokens > 0 ? { beforeTokens } : {}),
+              ...(afterTokens > 0 ? { afterTokens } : {}),
+            };
+          } else {
+            event = {
+              id: rawEvent.id || randomUUID(),
+              ts: rawEvent.ts ?? Date.now(),
+              ...rawEvent,
+            };
+          }
+          const defer = DELTA_EVENT_TYPES.has(event.type);
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              if (!Array.isArray(t.events)) t.events = [];
+              t.events.push(event);
+            },
+            { defer }
+          );
+          bus.broadcast('turn_event', { threadId, turnId, event });
+        },
+        onUsage(usage) {
+          if (active.settled || !usage) return;
+          const afterTok = Number(usage.lastTotalTokens || usage.totalTokens || 0);
+          const cw = Number(usage.contextWindow || 0);
+          const updatedTurn = store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              t.usage = usage;
+              const prevMeta =
+                t.compaction && typeof t.compaction === 'object' ? t.compaction : latestCompaction;
+              t.compaction = {
+                ...prevMeta,
+                ...(afterTok > 0 ? { afterTokens: afterTok } : {}),
+                ...(cw > 0 ? { contextWindow: cw } : {}),
+              };
+              latestCompaction = { ...t.compaction };
+            },
+            { defer: false }
+          );
+          bus.broadcast('turn_updated', {
+            threadId,
+            turnId,
+            kind: 'compaction',
+            status: updatedTurn?.status || 'running',
+            usage,
+            compaction: updatedTurn?.compaction || latestCompaction,
+            startedAt: now,
+          });
+        },
+        onDone(result = {}) {
+          finalizeTurn(threadId, turnId, result);
+        },
+        onError(err) {
+          if (active.settled) return;
+          const message = err?.message || String(err || 'Provider error');
+          active.lastError = message;
+          store.updateTurn(
+            threadId,
+            turnId,
+            (t) => {
+              t.error = message;
+            },
+            { defer: false }
+          );
+        },
+      });
+    } catch (err) {
+      active.startCompleted = true;
+      const message = err?.message || String(err || '上下文压缩启动失败');
+      finalizeTurn(threadId, turnId, { status: 'failed', error: message });
+      throw err;
+    }
+
+    active.startCompleted = true;
+    if (active.abortRequested && !active.settled) {
+      const latest = store.getThread(threadId) || savedThread;
+      const res = await provider
+        .abortTurn({ thread: latest, providerTurnId: active.providerTurnId })
+        .catch(() => ({ ok: false }));
+      if (!active.settled && res?.ok === false) {
+        finalizeTurn(threadId, turnId, { status: 'aborted' });
+      }
+    }
+
+    const latestThread = store.getThread(threadId) || savedThread;
+    const latestTurn = store.getTurns(threadId).find((t) => t.id === turnId) || savedTurn;
+    return { ok: true, turnId, turn: latestTurn, thread: latestThread };
   }
 
   async function revertThread(threadId, { turnId = null, steps = 1 } = {}) {
@@ -2070,19 +2388,46 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       }
     } else {
       const count = Math.max(1, Math.floor(Number(steps) || 1));
-      targetIdx = Math.max(0, turns.length - count);
+      const realTurnIndices = [];
+      for (let i = 0; i < turns.length; i += 1) {
+        if (turns[i]?.kind !== 'compaction') {
+          realTurnIndices.push(i);
+        }
+      }
+      if (realTurnIndices.length > 0) {
+        const pick = Math.max(0, realTurnIndices.length - count);
+        targetIdx = realTurnIndices[pick];
+      } else {
+        targetIdx = Math.max(0, turns.length - count);
+      }
     }
 
     const targetTurn = turns[targetIdx];
     if (thread.providerThreadId) {
-      if (typeof provider.revertThread !== 'function') {
-        throw httpError(501, '当前驱动不支持对话回退撤销', 'UNSUPPORTED');
+      let providerTargetIdx = targetIdx;
+      if (targetTurn.kind === 'compaction' && !targetTurn.providerTurnId) {
+        providerTargetIdx = -1;
+        for (let i = targetIdx + 1; i < turns.length; i += 1) {
+          if (turns[i]?.providerTurnId || turns[i]?.kind !== 'compaction') {
+            providerTargetIdx = i;
+            break;
+          }
+        }
       }
-      await provider.revertThread({
-        thread,
-        beforeTurnId: targetTurn.providerTurnId || null,
-        turnIndex: targetIdx,
-      });
+      if (providerTargetIdx >= 0) {
+        if (typeof provider.revertThread !== 'function') {
+          throw httpError(501, '当前驱动不支持对话回退撤销', 'UNSUPPORTED');
+        }
+        const providerTarget = turns[providerTargetIdx];
+        const providerTurnIndex = turns
+          .slice(0, providerTargetIdx)
+          .filter((t) => t.kind !== 'compaction').length;
+        await provider.revertThread({
+          thread,
+          beforeTurnId: providerTarget.providerTurnId || null,
+          turnIndex: providerTurnIndex,
+        });
+      }
     }
 
     const remainingTurns = turns.slice(0, targetIdx);
@@ -2140,10 +2485,38 @@ export function createOrchestrator({ store, bus, provider, dataDir }) {
       if (typeof provider.forkThread !== 'function') {
         throw httpError(501, '当前驱动不支持持久化分支', 'UNSUPPORTED');
       }
+      let forkTurnId = null;
+      let forkTurnIndex = null;
+      if (isHistoricalCut) {
+        let forkIdx = targetIdx;
+        if (turns[forkIdx]?.kind === 'compaction' && !turns[forkIdx]?.providerTurnId) {
+          forkIdx = -1;
+          for (let i = targetIdx - 1; i >= 0; i -= 1) {
+            if (turns[i]?.providerTurnId) {
+              forkIdx = i;
+              break;
+            }
+          }
+          if (forkIdx < 0) {
+            for (let i = targetIdx - 1; i >= 0; i -= 1) {
+              if (turns[i]?.kind !== 'compaction') {
+                forkIdx = i;
+                break;
+              }
+            }
+          }
+        }
+        if (forkIdx >= 0) {
+          forkTurnId = turns[forkIdx]?.providerTurnId || null;
+          forkTurnIndex = turns
+            .slice(0, forkIdx)
+            .filter((t) => t.kind !== 'compaction').length;
+        }
+      }
       const forkRes = await provider.forkThread({
         thread,
-        lastTurnId: isHistoricalCut ? (turns[targetIdx]?.providerTurnId || null) : null,
-        turnIndex: isHistoricalCut ? targetIdx : null,
+        lastTurnId: forkTurnId,
+        turnIndex: forkTurnIndex,
       });
       newProviderThreadId = forkRes?.providerThreadId || null;
     }

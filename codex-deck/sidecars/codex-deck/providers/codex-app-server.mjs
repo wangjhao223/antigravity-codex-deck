@@ -37,6 +37,7 @@ function ensureNormCtx(ctx) {
       streamedItemIds: new Set(),
       streamedReasoningIds: new Set(),
       commandOutputIds: new Set(),
+      compactionCompleted: false,
     };
   }
   if (!(ctx.streamedItemIds instanceof Set)) {
@@ -47,6 +48,9 @@ function ensureNormCtx(ctx) {
   }
   if (!(ctx.commandOutputIds instanceof Set)) {
     ctx.commandOutputIds = new Set();
+  }
+  if (typeof ctx.compactionCompleted !== 'boolean') {
+    ctx.compactionCompleted = false;
   }
   return ctx;
 }
@@ -205,6 +209,14 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
         if (statusMsg) {
           events.push(createEvent('status', { message: statusMsg }));
         }
+      } else if (item.type === 'contextCompaction') {
+        const itemId = item.id || params.itemId || undefined;
+        events.push(
+          createEvent('compaction_start', {
+            ...(itemId ? { itemId } : {}),
+            trigger: 'auto',
+          })
+        );
       } else {
         const statusMsg = formatStartedToolStatus(item);
         if (statusMsg) {
@@ -299,6 +311,28 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
         if (subPayload) {
           events.push(createEvent('subagent_update', subPayload));
         }
+      } else if (item.type === 'contextCompaction') {
+        state.compactionCompleted = true;
+        const itemId = item.id || params.itemId || undefined;
+        const error =
+          item.error?.message ||
+          (typeof item.error === 'string' && item.error ? item.error : undefined);
+        const failed = item.status === 'failed' || Boolean(error);
+        const status = failed ? 'failed' : 'completed';
+        events.push(
+          createEvent('compaction_end', {
+            ...(itemId ? { itemId } : {}),
+            status,
+            ...(error ? { error } : {}),
+          })
+        );
+        return {
+          events,
+          compactionDone: {
+            status,
+            ...(error ? { error } : {}),
+          },
+        };
       } else if (item.error?.message) {
         events.push(createEvent('status', { message: item.error.message }));
       }
@@ -346,6 +380,14 @@ export function normalizeAppServerNotification(msg, ctx = {}) {
         }
       }
       return usage ? { events, usage } : { events };
+    }
+
+    case 'thread/compacted': {
+      if (!state.compactionCompleted) {
+        state.compactionCompleted = true;
+        events.push(createEvent('compaction_end', { status: 'completed', legacy: true }));
+      }
+      return { events, compactionDone: { status: 'completed' } };
     }
 
     case 'error': {
@@ -757,6 +799,8 @@ export class CodexAppServerAdapter {
    * @param {string | null} [options.dataDir]
    * @param {number} [options.rpcTimeoutMs]
    * @param {number} [options.initTimeoutMs]
+   * @param {number} [options.compactionGraceMs]
+   * @param {number} [options.compactionTimeoutMs]
    */
   constructor({
     binPath = null,
@@ -764,12 +808,16 @@ export class CodexAppServerAdapter {
     dataDir = null,
     rpcTimeoutMs = 30000,
     initTimeoutMs = 10000,
+    compactionGraceMs = 600,
+    compactionTimeoutMs = 180000,
   } = {}) {
     this.binPath = binPath;
     this.env = env;
     this.dataDir = dataDir;
     this.rpcTimeoutMs = rpcTimeoutMs;
     this.initTimeoutMs = initTimeoutMs;
+    this.compactionGraceMs = compactionGraceMs;
+    this.compactionTimeoutMs = compactionTimeoutMs;
 
     this._child = null;
     this._ready = false;
@@ -1035,6 +1083,19 @@ export class CodexAppServerAdapter {
     }
     const turnCtx = this._activeTurns.get(threadId);
     if (!turnCtx || turnCtx.done) {
+      if (msg.method === 'thread/tokenUsage/updated') {
+        const normGlobal = normalizeAppServerNotification(msg, ensureNormCtx({}));
+        if (normGlobal.usage) {
+          try {
+            this._globalNotificationHandler?.({
+              method: 'thread/tokenUsage/updated',
+              params: { threadId, usage: normGlobal.usage },
+            });
+          } catch {
+            // Never allow listener exceptions to break stdout framing.
+          }
+        }
+      }
       return;
     }
 
@@ -1063,6 +1124,26 @@ export class CodexAppServerAdapter {
     if (norm.error) {
       turnCtx.lastError = norm.error;
       turnCtx.onError?.(norm.error);
+      if (turnCtx.isCompaction && !turnCtx.done && !turnCtx.compactionGraceTimer) {
+        const errMsg = norm.error;
+        turnCtx.compactionGraceTimer = setTimeout(() => {
+          this._finalizeTurn(turnCtx, { status: 'failed', error: errMsg });
+        }, Math.min(400, this.compactionGraceMs));
+        turnCtx.compactionGraceTimer.unref?.();
+      }
+    }
+
+    if (
+      norm.compactionDone &&
+      turnCtx.isCompaction &&
+      !turnCtx.done &&
+      !turnCtx.compactionGraceTimer
+    ) {
+      const donePayload = norm.compactionDone;
+      turnCtx.compactionGraceTimer = setTimeout(() => {
+        this._finalizeTurn(turnCtx, donePayload);
+      }, this.compactionGraceMs);
+      turnCtx.compactionGraceTimer.unref?.();
     }
 
     if (norm.turnDone) {
@@ -1092,6 +1173,14 @@ export class CodexAppServerAdapter {
       clearTimeout(turnCtx.abortFallbackTimer);
       this._pendingAbortTimers.delete(turnCtx.abortFallbackTimer);
       turnCtx.abortFallbackTimer = null;
+    }
+    if (turnCtx.compactionGraceTimer) {
+      clearTimeout(turnCtx.compactionGraceTimer);
+      turnCtx.compactionGraceTimer = null;
+    }
+    if (turnCtx.compactionTimeoutTimer) {
+      clearTimeout(turnCtx.compactionTimeoutTimer);
+      turnCtx.compactionTimeoutTimer = null;
     }
     if (this._activeTurns.get(turnCtx.providerThreadId) === turnCtx) {
       this._activeTurns.delete(turnCtx.providerThreadId);
@@ -1557,7 +1646,15 @@ export class CodexAppServerAdapter {
     return { ok: true };
   }
 
-  async compactThread({ thread }) {
+  async compactThread({
+    thread,
+    turnId,
+    onEvent,
+    onProviderTurnId,
+    onUsage,
+    onDone,
+    onError,
+  } = {}) {
     await this.ensureReady();
     const providerThreadId = thread?.providerThreadId;
     if (!providerThreadId) {
@@ -1566,8 +1663,69 @@ export class CodexAppServerAdapter {
       throw err;
     }
     await this._ensureThreadLoaded(providerThreadId, thread.cwd || null);
-    await this._sendRequest('thread/compact/start', { threadId: providerThreadId });
-    return { ok: true };
+
+    if (this._activeTurns.has(providerThreadId)) {
+      const err = new Error('对话正在执行或压缩上下文中，请稍候再试');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const turnCtx = {
+      isCompaction: true,
+      threadId: thread.id || null,
+      providerThreadId,
+      turnId: turnId || randomUUID(),
+      providerTurnId: null,
+      normCtx: ensureNormCtx({}),
+      done: false,
+      abortRequested: false,
+      interruptSent: false,
+      abortFallbackTimer: null,
+      compactionGraceTimer: null,
+      compactionTimeoutTimer: null,
+      lastError: null,
+      onEvent,
+      onProviderTurnId,
+      onUsage,
+      onDone,
+      onError,
+    };
+
+    this._activeTurns.set(providerThreadId, turnCtx);
+
+    try {
+      await this._sendRequest('thread/compact/start', { threadId: providerThreadId });
+    } catch (err) {
+      if (turnCtx.compactionGraceTimer) {
+        clearTimeout(turnCtx.compactionGraceTimer);
+        turnCtx.compactionGraceTimer = null;
+      }
+      if (turnCtx.compactionTimeoutTimer) {
+        clearTimeout(turnCtx.compactionTimeoutTimer);
+        turnCtx.compactionTimeoutTimer = null;
+      }
+      turnCtx.done = true;
+      if (this._activeTurns.get(providerThreadId) === turnCtx) {
+        this._activeTurns.delete(providerThreadId);
+      }
+      throw err;
+    }
+
+    if (!turnCtx.done) {
+      turnCtx.compactionTimeoutTimer = setTimeout(() => {
+        this._finalizeTurn(turnCtx, {
+          status: 'failed',
+          error: '上下文压缩超时，未收到 Codex 完成通知',
+        });
+      }, this.compactionTimeoutMs);
+      turnCtx.compactionTimeoutTimer.unref?.();
+    }
+
+    return {
+      ok: true,
+      providerThreadId,
+      providerTurnId: turnCtx.providerTurnId,
+    };
   }
 
   async _resolveProviderTurnIds(providerThreadId) {

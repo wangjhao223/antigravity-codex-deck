@@ -51,6 +51,8 @@
     bellOff: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11"/><path d="M6.2 3.1A3.5 3.5 0 0 1 11.5 5.5v2.2c0 .38.08.75.24 1.09"/><path d="M4.5 5.8v1.9c0 .6-.2 1.18-.58 1.65L3 10.5h6.7"/><path d="M6.5 12.25a1.5 1.5 0 0 0 3 0"/></svg>',
     pin: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 2.3l4.1 4.1-1.3 1.3-.9-.2-2.7 2.7.3 1.7-1.1 1.1-2.3-2.3-3.2 3.2-.7-.7 3.2-3.2L2.7 7.7l1.1-1.1 1.7.3 2.7-2.7-.2-.9z"/></svg>',
     list: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle class="ui-fill" cx="2.75" cy="4" r="0.9"/><circle class="ui-fill" cx="2.75" cy="8" r="0.9"/><circle class="ui-fill" cx="2.75" cy="12" r="0.9"/></svg>',
+    compress: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.25v3.5M6 4l2 2 2-2"/><path d="M8 13.75v-3.5M6 12l2-2 2 2"/><path d="M2.75 8h10.5"/></svg>',
+    alert: '<svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.25v3.25"/><circle class="ui-fill" cx="8" cy="10.85" r="0.85"/></svg>',
   };
 
   function safeExternalUrl(url) {
@@ -145,6 +147,16 @@
     if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
     if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
     return String(num);
+  }
+
+  function formatCompactionTokenDelta(beforeTokens, afterTokens) {
+    const before = Number(beforeTokens);
+    const after = Number(afterTokens);
+    if (!Number.isFinite(before) || !Number.isFinite(after) || before <= 0 || after <= 0 || after >= before) {
+      return '';
+    }
+    const pct = Math.round(((before - after) / before) * 100);
+    return `${formatCompactNumber(before)} → ${formatCompactNumber(after)} (-${pct}%)`;
   }
 
   function formatDetailJson(detail) {
@@ -769,6 +781,7 @@
     formatDurationCompact,
     formatCount,
     formatCompactNumber,
+    formatCompactionTokenDelta,
     formatDetailJson,
     formatSingleLineSummary,
     getModelShortLabel,

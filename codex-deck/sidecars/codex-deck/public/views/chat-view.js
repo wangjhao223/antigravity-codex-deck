@@ -20,6 +20,7 @@
     formatWorkDuration,
     formatCount,
     formatCompactNumber,
+    formatCompactionTokenDelta,
     getModelShortLabel,
     getQuickFillExamplePath,
     renderPlanProgressHtml,
@@ -51,7 +52,8 @@
   }
 
   function renderTurnRailHtml(turns = [], activeTurnRailId = '') {
-    return turns.map((turn, idx) => {
+    const visibleTurns = (Array.isArray(turns) ? turns : []).filter((t) => t && t.kind !== 'compaction');
+    return visibleTurns.map((turn, idx) => {
       const isActive = turn.id === activeTurnRailId;
       const statusCls = turn.status === 'running'
         ? ' is-running'
@@ -486,7 +488,97 @@
     return parts.join('');
   }
 
+  function renderCompactionDividerHtml(meta = {}) {
+    const trigger = meta.trigger === 'auto' ? 'auto' : 'manual';
+    const rawStatus = String(meta.status || 'completed').toLowerCase();
+    const status = rawStatus === 'running' || rawStatus === 'failed' || rawStatus === 'aborted'
+      ? rawStatus
+      : 'completed';
+    const startedAt = Number(meta.startedAt || 0);
+    const finishedAt = Number(meta.finishedAt || 0);
+    const durationMs = startedAt > 0 && finishedAt > startedAt ? (finishedAt - startedAt) : 0;
+    const deltaText = formatCompactionTokenDelta(meta.beforeTokens, meta.afterTokens);
+    const errText = String(meta.error || '').trim();
+
+    let innerHtml = '';
+    if (status === 'running') {
+      const label = trigger === 'auto' ? '正在自动压缩上下文...' : '正在压缩对话上下文...';
+      const startAttr = startedAt > 0 ? startedAt : Date.now();
+      const initialElapsed = formatWorkDuration(Math.max(0, Date.now() - startAttr));
+      const initialText = initialElapsed && initialElapsed !== '不到 1 秒' ? `已用 ${initialElapsed}` : '已用 0 秒';
+      innerHtml = `
+        <span class="cmd-status-dot is-running"></span>
+        <span class="compaction-label">${escapeHtml(label)}</span>
+        <span class="compaction-elapsed" data-compaction-started="${startAttr}">${escapeHtml(initialText)}</span>
+      `;
+    } else if (status === 'failed') {
+      innerHtml = `
+        ${ICONS.alert || ICONS.close}
+        <span class="compaction-label">上下文压缩失败</span>
+        ${errText ? `<span class="compaction-err" title="${escapeHtml(errText)}">${escapeHtml(errText)}</span>` : ''}
+      `;
+    } else if (status === 'aborted') {
+      innerHtml = `
+        ${ICONS.compress || ICONS.spark}
+        <span class="compaction-label">已中止上下文压缩</span>
+      `;
+    } else {
+      const label = trigger === 'auto' ? '已自动压缩上下文' : '上下文已压缩';
+      const durationLabel = durationMs > 0 ? formatWorkDuration(durationMs) : '';
+      innerHtml = `
+        ${ICONS.check}
+        <span class="compaction-label">${escapeHtml(label)}</span>
+        ${deltaText ? `<span class="compaction-delta">${escapeHtml(deltaText)}</span>` : ''}
+        ${durationLabel ? `<span class="compaction-duration">用时 ${escapeHtml(durationLabel)}</span>` : ''}
+      `;
+    }
+
+    return `
+      <div class="compaction-divider is-${status}" role="status" aria-live="${status === 'running' ? 'polite' : 'off'}">
+        <span class="compaction-line" aria-hidden="true"></span>
+        <div class="compaction-pill is-${status}">${innerHtml}</div>
+        <span class="compaction-line" aria-hidden="true"></span>
+      </div>
+    `;
+  }
+
+  function resolveCompactionTurnMeta(turn) {
+    const c = turn?.compaction && typeof turn.compaction === 'object' ? turn.compaction : {};
+    let evTrigger = '';
+    let evBefore = null;
+    let evAfter = null;
+    let evStarted = 0;
+    let evFinished = 0;
+    let evError = '';
+    for (const ev of Array.isArray(turn?.events) ? turn.events : []) {
+      if (!ev) continue;
+      if (ev.type === 'compaction_start') {
+        if (ev.trigger) evTrigger = ev.trigger;
+        if (ev.beforeTokens) evBefore = ev.beforeTokens;
+        if (ev.ts && !evStarted) evStarted = ev.ts;
+      } else if (ev.type === 'compaction_end') {
+        if (ev.trigger && !evTrigger) evTrigger = ev.trigger;
+        if (ev.beforeTokens && !evBefore) evBefore = ev.beforeTokens;
+        if (ev.afterTokens) evAfter = ev.afterTokens;
+        if (ev.ts) evFinished = ev.ts;
+        if (ev.error) evError = ev.error;
+      }
+    }
+    return {
+      trigger: c.trigger || evTrigger || 'manual',
+      status: turn.status || c.status || 'completed',
+      startedAt: c.startedAt || turn.startedAt || evStarted || 0,
+      finishedAt: c.finishedAt || turn.finishedAt || evFinished || 0,
+      beforeTokens: c.beforeTokens || evBefore || null,
+      afterTokens: c.afterTokens || evAfter || turn.usage?.lastTotalTokens || null,
+      error: turn.error || c.error || evError || '',
+    };
+  }
+
   function renderTurnInnerHtml(turn, activeApprovals = [], state = {}, { threadBusy = false, prevTurn = null } = {}) {
+    if (turn?.kind === 'compaction') {
+      return `<div class="compaction-turn-row">${renderCompactionDividerHtml(resolveCompactionTurnMeta(turn))}</div>`;
+    }
     const isTurnActive = turn.status === 'running' || turn.status === 'waiting_approval';
     const rawBlocks = groupTurnEvents(turn.events || [], activeApprovals, turn.id, isTurnActive);
     const { plan, displayBlocks } = collapseTurnBlocks(rawBlocks, turn.id, isTurnActive);
@@ -528,6 +620,9 @@
           isTurnActive,
           codexReady,
         });
+      }
+      if (block.kind === 'compaction') {
+        return renderCompactionDividerHtml(block);
       }
       if (block.kind === 'activity_group') {
         return renderActivityGroupHtml(block, state, turn, totalActivityGroups);
@@ -688,6 +783,7 @@
     renderThinkingInlineHtml,
     renderFoldedProcessTraceHtml,
     renderTurnBlocksWithProcessTraces,
+    renderCompactionDividerHtml,
     renderTurnInnerHtml,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

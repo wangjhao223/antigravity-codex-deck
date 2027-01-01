@@ -498,6 +498,13 @@
   background: var(--err);
 }
 
+.thread-compacting-label {
+  color: var(--pri);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .thread-main {
   flex: 1;
   min-width: 0;

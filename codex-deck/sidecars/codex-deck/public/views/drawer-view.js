@@ -553,14 +553,33 @@
         </div>`;
 
     // Section 4: Progress
+    const isCompacting = Boolean(safeTelemetry?.isCompacting || thread?.compacting);
     const turns = state && typeof getActiveTurns === 'function' ? getActiveTurns(state) : [];
     const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+    let latestNormalTurn = null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i] && turns[i].kind !== 'compaction') {
+        latestNormalTurn = turns[i];
+        break;
+      }
+    }
     const effectiveStatus = thread?.status || latestTurn?.status || 'idle';
-    const taskMeta = getOverviewTaskStatusMeta(effectiveStatus);
-    const planSummary = getLatestPlanSummary(latestTurn);
+    const taskMeta = isCompacting
+      ? { text: '正在压缩上下文...', cls: 'is-running' }
+      : getOverviewTaskStatusMeta(effectiveStatus);
+    const planSummary = getLatestPlanSummary(latestNormalTurn || latestTurn);
     const cmdAndFileCount = Number(safeTelemetry.commands?.total || 0) + filesChangedCount;
     let durationSec = 0;
-    if (Number(latestTurn?.durationMs || 0) > 0) {
+    if (isCompacting) {
+      const compactStarted = Number(
+        (latestTurn?.kind === 'compaction' ? (latestTurn.compaction?.startedAt || latestTurn.startedAt) : 0)
+        || latestTurn?.startedAt
+        || 0,
+      );
+      if (compactStarted > 0) {
+        durationSec = Math.max(0, Math.round((Date.now() - compactStarted) / 1000));
+      }
+    } else if (Number(latestTurn?.durationMs || 0) > 0) {
       durationSec = Math.round(Number(latestTurn.durationMs) / 1000);
     } else if (Number(latestTurn?.finishedAt || 0) > Number(latestTurn?.startedAt || 0)) {
       durationSec = Math.round((Number(latestTurn.finishedAt) - Number(latestTurn.startedAt)) / 1000);
@@ -596,7 +615,14 @@
         icon: ICONS.branch,
         label: '从当前进度创建分支',
         desc: '保留原对话，创建独立分支 (/fork)',
-        disabled: thread.status === 'running' || thread.status === 'waiting_approval',
+        disabled: thread.status === 'running' || thread.status === 'waiting_approval' || isCompacting,
+      });
+      moreItems.push({
+        action: 'compact-current-thread',
+        icon: ICONS.compress || ICONS.spark,
+        label: '压缩上下文',
+        desc: '压缩整理当前对话历史 (/compact)',
+        disabled: thread.status === 'running' || thread.status === 'waiting_approval' || isCompacting,
       });
       moreItems.push({
         action: 'copy-resume',
@@ -744,7 +770,7 @@
               ${planSummary ? `<span class="overview-count-pill">计划 ${planSummary.done}/${planSummary.total}</span>` : ''}
             </div>
             <div class="overview-progress-status ${taskMeta.cls}">
-              ${effectiveStatus === 'running' ? '<span class="cmd-status-dot is-running"></span>' : ''}
+              ${(effectiveStatus === 'running' || isCompacting) ? '<span class="cmd-status-dot is-running"></span>' : ''}
               <span>${escapeHtml(taskMeta.text)}</span>
             </div>
             <div class="overview-progress-meta">

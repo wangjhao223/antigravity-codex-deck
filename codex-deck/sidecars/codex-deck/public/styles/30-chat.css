@@ -2749,3 +2749,131 @@ summary.is-failed {
   background: var(--fill);
   color: var(--muted);
 }
+
+/* Context compaction dividers & standalone compaction turns */
+
+.turn-card.is-compaction-turn {
+  padding: 0;
+  margin: 0;
+  gap: 0;
+  border: none;
+  background: transparent;
+}
+
+.compaction-turn-row {
+  width: 100%;
+  padding: 6px 0;
+}
+
+.compaction-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 10px 0;
+}
+
+.compaction-turn-row .compaction-divider {
+  margin: 0;
+}
+
+.compaction-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--line) 30%,
+    var(--line) 100%
+  );
+}
+
+.compaction-line:last-child {
+  background: linear-gradient(
+    to left,
+    transparent,
+    var(--line) 30%,
+    var(--line) 100%
+  );
+}
+
+.compaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 640px);
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.compaction-pill .ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.compaction-pill.is-running {
+  border-color: color-mix(in srgb, var(--pri) 26%, var(--line));
+  background: color-mix(in srgb, var(--pri) 9%, var(--card-bg));
+  color: color-mix(in srgb, var(--pri) 88%, var(--fg));
+}
+
+.compaction-pill.is-completed {
+  border-color: color-mix(in srgb, var(--ok) 24%, var(--line));
+  background: color-mix(in srgb, var(--ok) 8%, var(--card-bg));
+  color: color-mix(in srgb, var(--ok) 84%, var(--fg));
+}
+
+.compaction-pill.is-completed .ui-icon-check {
+  color: var(--ok);
+}
+
+.compaction-pill.is-failed {
+  border-color: color-mix(in srgb, var(--err) 28%, var(--line));
+  background: color-mix(in srgb, var(--err) 9%, var(--card-bg));
+  color: var(--err);
+}
+
+.compaction-pill.is-aborted {
+  border-color: var(--line);
+  background: var(--fill);
+  color: var(--muted);
+}
+
+.compaction-label {
+  white-space: nowrap;
+}
+
+.compaction-elapsed,
+.compaction-duration {
+  color: var(--muted);
+  font-family: var(--cd-font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.compaction-delta {
+  padding-left: 7px;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  font-family: var(--cd-font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--fg);
+  opacity: 0.85;
+}
+
+.compaction-err {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  opacity: 0.9;
+}

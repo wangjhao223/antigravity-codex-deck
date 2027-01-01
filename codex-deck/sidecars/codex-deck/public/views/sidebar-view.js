@@ -92,7 +92,7 @@
         const hasPendingApproval = allProjThreads.some(
           (t) => getPendingCountForThread(state, t.id) > 0 || t.status === 'waiting_approval',
         );
-        const hasRunning = allProjThreads.some((t) => t.status === 'running');
+        const hasRunning = allProjThreads.some((t) => t.status === 'running' || t.compacting);
         if (hasPendingApproval) {
           collapsedStatusDotHtml = '<span class="cmd-status-dot is-warn project-status-dot" title="包含待审批对话"></span>';
         } else if (hasRunning) {
@@ -108,8 +108,9 @@
           const items = visibleThreads.map((t) => {
             const isActive = state.activeThreadId === t.id;
             const pendingCount = getPendingCountForThread(state, t.id);
-            const dotStatus = pendingCount > 0 ? 'waiting_approval' : (t.status || 'idle');
+            const dotStatus = pendingCount > 0 ? 'waiting_approval' : (t.compacting ? 'running' : (t.status || 'idle'));
             const unreadDone = !isActive && state.unreadDoneThreads ? state.unreadDoneThreads[t.id] : '';
+            const rowTitle = t.compacting ? `${t.title || '新对话'} · 正在压缩上下文...` : (t.title || '新对话');
 
             if (state.editingThreadId === t.id) {
               return `
@@ -132,7 +133,7 @@
                 data-action="select-thread"
                 data-thread-id="${escapeHtml(t.id)}"
                 aria-selected="${isActive ? 'true' : 'false'}"
-                title="${escapeHtml(t.title)}"
+                title="${escapeHtml(rowTitle)}"
               >
                 <span class="thread-status-dot status-${escapeHtml(dotStatus)}"></span>
                 <div class="thread-main">
@@ -142,6 +143,7 @@
                     ${pendingCount > 0 ? `<span class="thread-approval-pill">需审批 ${pendingCount}</span>` : ''}
                   </div>
                   <div class="thread-meta-row">
+                    ${t.compacting ? '<span class="thread-compacting-label">正在压缩上下文...</span>' : ''}
                     ${t.workspaceMode === 'worktree' && t.worktreeBranch
                       ? `<span class="thread-wt-chip">${escapeHtml(t.worktreeBranch)}</span>`
                       : ''}
@@ -370,6 +372,10 @@
       `
       : '';
 
+    const compactingHtml = (telemetry?.isCompacting || thread?.compacting)
+      ? `<span class="gsb-item gsb-compacting" title="Codex 正在整理并压缩当前对话上下文"><span class="cmd-status-dot is-running"></span><span>正在压缩上下文...</span></span>`
+      : '';
+
     return `
       <div class="gsb-left">
         <span class="gsb-item gsb-engine" title="${escapeHtml(engineTooltip)}">
@@ -380,6 +386,7 @@
           ? `<span class="gsb-item gsb-branch" title="当前分支: ${escapeHtml(branchLabel)}">${ICONS.branch}<span>${escapeHtml(branchLabel)}</span></span>`
           : ''}
         ${metricsHtml}
+        ${compactingHtml}
         ${activeApprovals.length > 0
           ? `<span class="gsb-item gsb-warn">需审批 ${activeApprovals.length}</span>`
           : ''}

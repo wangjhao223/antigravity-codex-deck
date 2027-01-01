@@ -500,8 +500,27 @@ function createAppStore() {
       const idx = turns.findIndex((t) => t.id === turn.id);
       if (idx >= 0) {
         const existing = turns[idx];
+        const terminalStatuses = new Set(['completed', 'aborted', 'failed']);
+        const prevIsTerminal = terminalStatuses.has(existing.status);
+        const incomingIsActive = turn.status === 'running' || turn.status === 'waiting_approval';
         const mergedEvents = mergeEvents(existing.events, turn.events);
-        turns[idx] = { ...existing, ...turn, events: mergedEvents };
+        const mergedCompaction = (existing.compaction || turn.compaction)
+          ? {
+              ...(turn.compaction && typeof turn.compaction === 'object' ? turn.compaction : {}),
+              ...(prevIsTerminal && incomingIsActive && existing.compaction && typeof existing.compaction === 'object'
+                ? existing.compaction
+                : {}),
+            }
+          : undefined;
+        turns[idx] = {
+          ...existing,
+          ...turn,
+          status: prevIsTerminal && incomingIsActive ? existing.status : (turn.status || existing.status),
+          finishedAt: prevIsTerminal && incomingIsActive ? existing.finishedAt : (turn.finishedAt ?? existing.finishedAt),
+          error: prevIsTerminal && incomingIsActive ? existing.error : (turn.error ?? existing.error),
+          ...(mergedCompaction ? { compaction: mergedCompaction } : {}),
+          events: mergedEvents,
+        };
       } else {
         turns.push(cloneTurn(turn));
       }
@@ -691,13 +710,19 @@ function createAppStore() {
         }
 
         case 'turn_updated': {
-          const { threadId, turnId, status, usage, finishedAt, error } = payload;
+          const { threadId, turnId, status, kind, compaction, usage, finishedAt, error } = payload;
           if (!threadId || !turnId) break;
           const turns = state.turnsByThread.get(threadId);
           if (turns) {
             const turn = turns.find((t) => t.id === turnId);
             if (turn) {
               if (status) turn.status = status;
+              if (kind !== undefined) turn.kind = kind;
+              if (compaction !== undefined) {
+                turn.compaction = compaction && typeof compaction === 'object'
+                  ? { ...(turn.compaction && typeof turn.compaction === 'object' ? turn.compaction : {}), ...compaction }
+                  : compaction;
+              }
               if (usage) turn.usage = usage;
               if (finishedAt !== undefined) turn.finishedAt = finishedAt;
               if (error !== undefined) turn.error = error;
@@ -1142,6 +1167,8 @@ function groupTurnEvents(events = [], pendingApprovals = [], turnId = '', isTurn
   const blocks = [];
   const commandMap = new Map();
   const approvalMap = new Map();
+  const compactionMap = new Map();
+  const compactionBlocks = [];
   const pendingSet = new Set(pendingApprovals.map((a) => a.approvalId));
 
   let currentThinking = null;
@@ -1354,6 +1381,72 @@ function groupTurnEvents(events = [], pendingApprovals = [], turnId = '', isTurn
       continue;
     }
 
+    if (ev.type === 'compaction_start') {
+      const itemId = ev.itemId || '';
+      const existing = itemId ? compactionMap.get(itemId) : null;
+      if (existing) {
+        if (ev.trigger) existing.trigger = ev.trigger;
+        if (ev.beforeTokens) existing.beforeTokens = ev.beforeTokens;
+        if (ev.afterTokens) existing.afterTokens = ev.afterTokens;
+        if (ev.ts && !existing.startedAt) existing.startedAt = ev.ts;
+      } else {
+        const block = {
+          kind: 'compaction',
+          key: `${turnId}:compact:${itemId || ev.id || i}`,
+          itemId,
+          trigger: ev.trigger || 'auto',
+          status: 'running',
+          beforeTokens: ev.beforeTokens || null,
+          afterTokens: ev.afterTokens || null,
+          startedAt: ev.ts || 0,
+          finishedAt: 0,
+          error: '',
+        };
+        if (itemId) compactionMap.set(itemId, block);
+        compactionBlocks.push(block);
+        blocks.push(block);
+      }
+      continue;
+    }
+
+    if (ev.type === 'compaction_end') {
+      const itemId = ev.itemId || '';
+      let block = itemId ? compactionMap.get(itemId) : null;
+      if (!block) {
+        for (let j = compactionBlocks.length - 1; j >= 0; j -= 1) {
+          if (compactionBlocks[j].status === 'running') {
+            block = compactionBlocks[j];
+            break;
+          }
+        }
+      }
+      if (!block) {
+        block = {
+          kind: 'compaction',
+          key: `${turnId}:compact:${itemId || ev.id || i}`,
+          itemId,
+          trigger: ev.trigger || 'auto',
+          status: ev.status || 'completed',
+          beforeTokens: ev.beforeTokens || null,
+          afterTokens: ev.afterTokens || null,
+          startedAt: ev.startedAt || ev.ts || 0,
+          finishedAt: ev.ts || 0,
+          error: ev.error || '',
+        };
+        if (itemId) compactionMap.set(itemId, block);
+        compactionBlocks.push(block);
+        blocks.push(block);
+      } else {
+        if (ev.trigger) block.trigger = ev.trigger;
+        block.status = ev.status || 'completed';
+        if (ev.beforeTokens) block.beforeTokens = ev.beforeTokens;
+        if (ev.afterTokens) block.afterTokens = ev.afterTokens;
+        if (ev.ts) block.finishedAt = ev.ts;
+        if (ev.error) block.error = ev.error;
+      }
+      continue;
+    }
+
     if (ev.type === 'status') {
       blocks.push({
         kind: 'status',
@@ -1364,11 +1457,16 @@ function groupTurnEvents(events = [], pendingApprovals = [], turnId = '', isTurn
     }
   }
 
-  // Reconcile running commands if turn already ended unexpectedly
+  // Reconcile running commands and compaction blocks if turn already ended unexpectedly
   if (!isTurnActive) {
     for (const block of commandMap.values()) {
       if (block.running) {
         block.running = false;
+      }
+    }
+    for (const block of compactionBlocks) {
+      if (block.status === 'running') {
+        block.status = 'completed';
       }
     }
   }
@@ -1417,6 +1515,7 @@ function collapseTurnBlocks(blocks = [], turnId = '', isTurnActive = false) {
     if (!b) return false;
     if (b.kind === 'text') return false;
     if (b.kind === 'thinking') return false;
+    if (b.kind === 'compaction') return false;
     if (b.kind === 'agent_questions') return false;
     if (b.kind === 'approval' && (b.pending || b.approvalKind === 'user_input' || b.approvalKind === 'elicitation')) {
       return false;
@@ -1535,6 +1634,7 @@ function formatCacheHitRate(inputTokens, cachedTokens) {
 }
 
 function getThreadTelemetry(state) {
+  const activeThread = getActiveThread(state);
   const turns = getActiveTurns(state);
   const subagentMap = new Map();
   const commandStates = new Map();
@@ -1545,8 +1645,16 @@ function getThreadTelemetry(state) {
   let contextWindow = 0;
   let lastTotalTokens = 0;
   let prevCum = null;
+  let turnsCount = 0;
+  let isCompacting = Boolean(activeThread?.compacting === true);
 
   for (const turn of turns) {
+    const isCompactionTurn = turn.kind === 'compaction';
+    if (!isCompactionTurn) {
+      turnsCount += 1;
+    } else if (turn.status === 'running') {
+      isCompacting = true;
+    }
     if (turn.usage) {
       const curIn = Number(turn.usage.inputTokens || 0);
       const curOut = Number(turn.usage.outputTokens || 0);
@@ -1572,12 +1680,18 @@ function getThreadTelemetry(state) {
         : null;
       if (turn.usage.contextWindow) contextWindow = Number(turn.usage.contextWindow);
       if (turn.usage.lastTotalTokens) lastTotalTokens = Number(turn.usage.lastTotalTokens);
-    } else {
+    } else if (!isCompactionTurn) {
       prevCum = null;
     }
+    const turnActive = turn.status === 'running' || turn.status === 'waiting_approval';
+    let openCompactionCount = 0;
     for (const ev of turn.events || []) {
       if (!ev) continue;
-      if (ev.type === 'command_start') {
+      if (ev.type === 'compaction_start') {
+        openCompactionCount += 1;
+      } else if (ev.type === 'compaction_end') {
+        openCompactionCount = Math.max(0, openCompactionCount - 1);
+      } else if (ev.type === 'command_start') {
         commandStates.set(ev.callId || ev.id, 'running');
       } else if (ev.type === 'command_end') {
         commandStates.set(ev.callId || ev.id, ev.exitCode === 0 ? 'ok' : 'fail');
@@ -1629,6 +1743,9 @@ function getThreadTelemetry(state) {
         });
       }
     }
+    if (turnActive && openCompactionCount > 0) {
+      isCompacting = true;
+    }
   }
 
   let runningCmds = 0;
@@ -1641,7 +1758,8 @@ function getThreadTelemetry(state) {
   }
 
   return {
-    turnsCount: turns.length,
+    turnsCount,
+    isCompacting,
     subagents: Array.from(subagentMap.values()),
     commands: {
       total: commandStates.size,

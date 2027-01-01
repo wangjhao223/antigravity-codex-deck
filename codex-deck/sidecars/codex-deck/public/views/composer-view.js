@@ -181,9 +181,14 @@
       `;
     }
 
+    const isCompacting = Boolean(telemetry?.isCompacting || thread?.compacting);
+    const compactingPillHtml = isCompacting
+      ? `<span class="composer-compacting-pill" title="正在压缩对话上下文"><span class="cmd-status-dot is-running"></span><span>正在压缩上下文...</span></span>`
+      : '';
+
     return `
       <div class="composer-ctx-left">${projectCtrlHtml}${worktreeCtrlHtml}</div>
-      <div class="composer-ctx-right">${meterHtml}</div>
+      <div class="composer-ctx-right">${compactingPillHtml}${meterHtml}</div>
     `;
   }
 
@@ -464,9 +469,10 @@
 
   function renderComposerActionsHtml(state, options = {}) {
     const thread = options.thread !== undefined ? options.thread : getActiveThread(state);
+    const isCompacting = Boolean(options.isCompacting !== undefined ? options.isCompacting : thread?.compacting);
     const isRunning = options.isRunning !== undefined
       ? options.isRunning
-      : Boolean(thread && (thread.status === 'running' || thread.status === 'waiting_approval'));
+      : Boolean(thread && (thread.status === 'running' || thread.status === 'waiting_approval' || thread.compacting));
     const hasPendingQuestion = Boolean(options.hasPendingQuestion);
     const codexReady = options.codexReady !== undefined
       ? options.codexReady
@@ -486,10 +492,14 @@
     }
 
     if (isRunning) {
+      const steerAllowed = supportsSteer && !isCompacting;
+      const steerTitle = isCompacting
+        ? '正在压缩上下文，完成后将自动发送排队消息'
+        : (supportsSteer ? '立即发送纠偏指令 (Enter)' : '兼容模式不支持运行中插话');
       return `
-        <button type="button" class="btn btn-danger btn-xs composer-stop-btn" data-action="abort-turn" title="中止当前任务">${ICONS.stop}<span>中止</span></button>
+        <button type="button" class="btn btn-danger btn-xs composer-stop-btn" data-action="abort-turn" title="${isCompacting ? '中止上下文压缩' : '中止当前任务'}">${ICONS.stop}<span>中止</span></button>
         <button type="button" class="btn btn-tinted btn-xs composer-queue-btn" data-action="queue-prompt" title="排入下一轮队列，当前轮完成后自动发送 (Alt+Enter)"><span>排队</span></button>
-        <button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" ${supportsSteer ? '' : 'disabled'} title="${supportsSteer ? '立即发送纠偏指令 (Enter)' : '兼容模式不支持运行中插话'}">${ICONS.send}<span>插话</span></button>
+        <button type="button" class="btn btn-primary btn-xs composer-send-btn" data-action="send-prompt" ${steerAllowed ? '' : 'disabled'} title="${steerTitle}">${ICONS.send}<span>插话</span></button>
       `;
     }
 

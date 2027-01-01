@@ -29,6 +29,8 @@
     getSafePreviewUrl,
     flashCopyFeedback,
     playCompletionChime,
+    formatWorkDuration,
+    formatCompactionTokenDelta,
     renderApprovalCardHtml,
     renderFilePreviewHtml,
     // views/chat-view.js
@@ -84,6 +86,7 @@ let toastTimer = null;
 let chatRenderRaf = null;
 let turnRailScrollRaf = null;
 let turnFlashTimer = null;
+let compactionElapsedTimer = null;
 let activeTurnRailId = '';
 let autoScrollEnabled = true;
 let isRestarting = false;
@@ -546,16 +549,7 @@ async function tryExecuteSlashCommand(rawInput) {
 
     case 'compact':
       clearInput();
-      if (!thread) {
-        showToast('当前还没有可压缩的对话', 'error');
-        return true;
-      }
-      try {
-        await api.compactThread(thread.id);
-        showToast('已发起上下文压缩（Codex 正在后台整理上下文）', 'success');
-      } catch (err) {
-        showToast(err?.message || '压缩上下文失败', 'error');
-      }
+      await executeCompactThread(thread?.id);
       return true;
 
     case 'undo':
@@ -1850,10 +1844,51 @@ function setupLayoutObserver() {
   }
 }
 
+function formatCompactionElapsedLabel(startedAt) {
+  const startMs = Number(startedAt || 0);
+  if (!Number.isFinite(startMs) || startMs <= 0) return '已用 0 秒';
+  const elapsedMs = Math.max(0, Date.now() - startMs);
+  if (elapsedMs < 1000) return '已用 0 秒';
+  const label = formatWorkDuration(elapsedMs);
+  return label && label !== '不到 1 秒' ? `已用 ${label}` : '已用 0 秒';
+}
+
+function updateCompactionElapsedNodes() {
+  const nodes = els?.chatContent?.querySelectorAll('.compaction-elapsed[data-compaction-started]');
+  if (!nodes || nodes.length === 0) return 0;
+  nodes.forEach((node) => {
+    const started = Number(node.getAttribute('data-compaction-started') || 0);
+    node.textContent = formatCompactionElapsedLabel(started);
+  });
+  return nodes.length;
+}
+
+function syncCompactionElapsedTimer() {
+  const count = updateCompactionElapsedNodes();
+  if (count > 0) {
+    if (compactionElapsedTimer === null) {
+      compactionElapsedTimer = setInterval(() => {
+        if (updateCompactionElapsedNodes() === 0) {
+          clearInterval(compactionElapsedTimer);
+          compactionElapsedTimer = null;
+        }
+      }, 1000);
+    }
+  } else if (compactionElapsedTimer !== null) {
+    clearInterval(compactionElapsedTimer);
+    compactionElapsedTimer = null;
+  }
+}
+
 function handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus) {
   if (!payload?.threadId) return;
   const newStatus = payload.status;
-  if (newStatus !== 'completed' && newStatus !== 'failed') return;
+  const isCompaction = payload?.kind === 'compaction' || prevTurn?.kind === 'compaction';
+  if (isCompaction) {
+    if (newStatus !== 'completed' && newStatus !== 'failed' && newStatus !== 'aborted') return;
+  } else if (newStatus !== 'completed' && newStatus !== 'failed') {
+    return;
+  }
   const wasActiveTurn = prevTurn
     ? (prevTurn.status === 'running' || prevTurn.status === 'waiting_approval')
     : (prevThreadStatus === 'running' || prevThreadStatus === 'waiting_approval');
@@ -1862,13 +1897,38 @@ function handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus) {
   const state = store.getState();
   const thread = state.threads.find((t) => t.id === payload.threadId);
   const title = thread?.title || '对话任务';
-  const startedAt = Number(payload.startedAt || prevTurn?.startedAt || 0);
-  const finishedAt = Number(payload.finishedAt || Date.now());
+  const startedAt = Number(payload.startedAt || payload.compaction?.startedAt || prevTurn?.startedAt || 0);
+  const finishedAt = Number(payload.finishedAt || payload.compaction?.finishedAt || Date.now());
   const elapsedMs = startedAt > 0 && finishedAt >= startedAt ? (finishedAt - startedAt) : 0;
   const isBackground = payload.threadId !== state.activeThreadId;
   const isLong = elapsedMs >= 15000;
   const isHidden = typeof document !== 'undefined' && document.hidden;
   const isError = newStatus === 'failed';
+
+  if (isCompaction) {
+    const jumpOpts = isBackground ? { jumpThreadId: payload.threadId } : null;
+    if (newStatus === 'completed') {
+      const beforeTok = payload.compaction?.beforeTokens ?? prevTurn?.compaction?.beforeTokens;
+      const afterTok = payload.compaction?.afterTokens ?? payload.usage?.lastTotalTokens ?? prevTurn?.compaction?.afterTokens;
+      const deltaText = formatCompactionTokenDelta(beforeTok, afterTok);
+      const durationLabel = elapsedMs > 0 ? formatWorkDuration(elapsedMs) : '';
+      const suffix = deltaText
+        ? `：${deltaText}`
+        : (durationLabel ? `（用时 ${durationLabel}）` : '');
+      if (isBackground) store.markThreadUnreadDone(payload.threadId, newStatus);
+      showToast(`上下文压缩完成${suffix}`, 'success', jumpOpts);
+      if (isBackground || isLong || isHidden) {
+        playCompletionChime(false, state.notifySound);
+      }
+    } else if (newStatus === 'failed') {
+      if (isBackground) store.markThreadUnreadDone(payload.threadId, newStatus);
+      showToast(`上下文压缩失败：${payload.error || payload.compaction?.error || '请查看对话详情'}`, 'error', jumpOpts);
+      playCompletionChime(true, state.notifySound);
+    } else {
+      showToast('已中止上下文压缩', 'info', jumpOpts);
+    }
+    return;
+  }
 
   if (isBackground) {
     store.markThreadUnreadDone(payload.threadId, newStatus);
@@ -2014,6 +2074,45 @@ async function executeRevertThread(threadId, { turnId = null, steps = 1, restore
   }
 }
 
+async function executeCompactThread(threadId) {
+  const state = store.getState();
+  state.openDropdown = null;
+  const targetId = threadId || state.activeThreadId;
+  const thread = targetId ? state.threads.find((t) => t.id === targetId) : null;
+  if (!thread) {
+    showToast('当前还没有可压缩的对话', 'error');
+    return false;
+  }
+  if (thread.status === 'running' || thread.status === 'waiting_approval' || thread.compacting) {
+    showToast('当前正在执行或压缩上下文，请稍候完成后再试', 'info');
+    return false;
+  }
+  try {
+    const res = await api.compactThread(thread.id);
+    if (res?.turn) {
+      store.upsertTurn(thread.id, res.turn);
+    }
+    const latestTurnAfter = (store.getState().turnsByThread.get(thread.id) || [])
+      .find((t) => t.id === (res?.turn?.id || res?.turnId));
+    const alreadySettled = Boolean(
+      latestTurnAfter && ['completed', 'aborted', 'failed'].includes(latestTurnAfter.status)
+    );
+    if (res?.thread && !alreadySettled) {
+      store.upsertThread(res.thread);
+    }
+    autoScrollEnabled = true;
+    store.notify(true);
+    scrollToBottom(true);
+    if (!alreadySettled) {
+      showToast('正在压缩对话上下文...', 'info');
+    }
+    return true;
+  } catch (err) {
+    showToast(err?.message || '压缩上下文失败', 'error');
+    return false;
+  }
+}
+
 async function executeForkThread(threadId, { turnId = null, title = '' } = {}) {
   try {
     const res = await api.forkThread(threadId, { turnId, title });
@@ -2140,6 +2239,10 @@ function teardownApp() {
   if (turnFlashTimer !== null) {
     clearTimeout(turnFlashTimer);
     turnFlashTimer = null;
+  }
+  if (compactionElapsedTimer !== null) {
+    clearInterval(compactionElapsedTimer);
+    compactionElapsedTimer = null;
   }
   if (layoutObserver) {
     try { layoutObserver.disconnect(); } catch {}
@@ -3416,7 +3519,7 @@ function computeSidebarSig(state) {
   return JSON.stringify({
     projects: state.projects.map((p) => [p.id, p.name, p.isGitRepo, p.defaultBranch]),
     threads: state.threads.map((t) => [
-      t.id, t.projectId, t.title, t.status, t.archived, t.workspaceMode, t.worktreeBranch,
+      t.id, t.projectId, t.title, t.status, t.compacting ? 1 : 0, t.archived, t.workspaceMode, t.worktreeBranch,
       getPendingCountForThread(state, t.id),
     ]),
     activeProjectId: state.activeProjectId,
@@ -3583,7 +3686,9 @@ function updateActiveTurnRailItem() {
 function renderTurnRail(state) {
   if (!els?.turnRail) return;
   const thread = getActiveThread(state);
-  const turns = (!state.loading && state.projects.length > 0 && thread) ? getActiveTurns(state) : [];
+  const turns = (!state.loading && state.projects.length > 0 && thread)
+    ? getActiveTurns(state).filter((t) => t && t.kind !== 'compaction')
+    : [];
 
   if (turns.length < 2) {
     if (lastSig.turnRail !== 'hidden') {
@@ -3689,7 +3794,8 @@ function renderChatStream(state) {
     }
   }
 
-  const threadBusy = thread.status === 'running' || thread.status === 'waiting_approval';
+  const threadBusy = thread.status === 'running' || thread.status === 'waiting_approval' || Boolean(thread.compacting);
+  let lastUsageTurn = null;
   for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
     const turn = turns[turnIndex];
     const turnApprovalSig = activeApprovals
@@ -3699,13 +3805,15 @@ function renderChatStream(state) {
     const eventCount = Array.isArray(turn.events) ? turn.events.length : 0;
     const lastEventId = eventCount > 0 ? turn.events[eventCount - 1]?.id : '';
     const lastEventLen = eventCount > 0 ? String(turn.events[eventCount - 1]?.text ?? turn.events[eventCount - 1]?.chunk ?? '').length : 0;
-    const prevTurn = turnIndex > 0 ? turns[turnIndex - 1] : null;
+    const prevTurn = lastUsageTurn;
     const prevUsageSig = turn.usage?.isCumulative ? JSON.stringify(prevTurn?.usage || null) : '';
     const codexReplySig = `${state.codex?.available ? 1 : 0}:${state.codex?.needsLogin ? 1 : 0}:${state.codex?.supportsSteer ? 1 : 0}`;
-    const turnSig = `${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${JSON.stringify(turn.usage || null)}|${prevUsageSig}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${codexReplySig}|${turnIndex}`;
+    const compactionSig = turn.compaction ? JSON.stringify(turn.compaction) : '';
+    const turnSig = `${turn.kind || ''}|${turn.status}|${eventCount}|${lastEventId}|${lastEventLen}|${turn.error || ''}|${compactionSig}|${JSON.stringify(turn.usage || null)}|${prevUsageSig}|${turn.model || thread?.model || ''}|${turn.startedAt || 0}|${turn.finishedAt || 0}|${turnApprovalSig}|${threadBusy ? 1 : 0}|${codexReplySig}|${turnIndex}`;
 
     let turnNode = turnsStream.querySelector(`[data-turn-id="${CSS.escape(turn.id)}"]`);
     if (turnNode && renderedTurnsMeta.get(turn.id) === turnSig) {
+      if (turn.usage) lastUsageTurn = turn;
       continue;
     }
 
@@ -3716,8 +3824,10 @@ function renderChatStream(state) {
       turnsStream.appendChild(turnNode);
     }
 
+    turnNode.classList.toggle('is-compaction-turn', turn.kind === 'compaction');
     renderedTurnsMeta.set(turn.id, turnSig);
     turnNode.innerHTML = renderTurnInnerHtml(turn, activeApprovals, state, { threadBusy, turnIndex, prevTurn });
+    if (turn.usage) lastUsageTurn = turn;
   }
 
   if (wasBottom) {
@@ -3725,6 +3835,7 @@ function renderChatStream(state) {
   } else {
     els.scrollBottomBtn.classList.remove('hidden');
   }
+  syncCompactionElapsedTimer();
   renderTurnRail(state);
   updateActiveTurnRailItem();
 }
@@ -3773,8 +3884,11 @@ function renderComposerContextStrip(state) {
     ? `${telemetry.usage.cacheHitRate.toFixed(1)}%`
     : '';
 
+  const isCompacting = Boolean(telemetry?.isCompacting || thread?.compacting);
+
   const sig = JSON.stringify({
     threadId: thread?.id || null,
+    isCompacting,
     workspaceMode: thread?.workspaceMode || state.draft.workspaceMode,
     worktreeBranch: thread?.worktreeBranch || '',
     projectId: project?.id || null,
@@ -3860,20 +3974,24 @@ function renderComposerQueueTray(state) {
 
 function renderComposerActions(state) {
   const thread = getActiveThread(state);
-  const isRunning = Boolean(thread && (thread.status === 'running' || thread.status === 'waiting_approval'));
+  const telemetry = thread ? getThreadTelemetry(state) : null;
+  const isCompacting = Boolean(telemetry?.isCompacting || thread?.compacting);
+  const isRunning = Boolean(thread && (thread.status === 'running' || thread.status === 'waiting_approval' || isCompacting));
   const pendingQuestion = thread ? getActivePendingUserInput(state) : null;
   const hasPendingQuestion = Boolean(pendingQuestion);
   const codexReady = Boolean(state.codex?.available && !state.codex?.needsLogin);
   const supportsSteer = Boolean(state.codex?.supportsSteer);
   const hasProject = state.projects.length > 0;
 
-  const sig = JSON.stringify({ isRunning, hasPendingQuestion, codexReady, supportsSteer, hasProject });
+  const sig = JSON.stringify({ isRunning, isCompacting, hasPendingQuestion, codexReady, supportsSteer, hasProject });
   if (sig === lastSig.actions) return;
   lastSig.actions = sig;
 
   els.composerInput.disabled = false;
   if (hasPendingQuestion) {
     els.composerInput.placeholder = 'Codex 正在向你提问 — 可在上方选择选项，或直接在此输入回答按 Enter 提交...';
+  } else if (isCompacting) {
+    els.composerInput.placeholder = '正在压缩对话上下文：可输入后按 Alt+Enter 或点「排队」加入下一轮...';
   } else if (isRunning) {
     els.composerInput.placeholder = supportsSteer
       ? 'Codex 运行中：Enter 插话纠偏，Alt+Enter 排入下一轮队列...'
@@ -3886,6 +4004,7 @@ function renderComposerActions(state) {
   els.composerActions.innerHTML = renderComposerActionsHtml(state, {
     thread,
     isRunning,
+    isCompacting,
     hasPendingQuestion,
     codexReady,
     supportsSteer,
@@ -3936,10 +4055,18 @@ function renderOverviewFloat(state) {
     ? subagentInspector.agentThreadId
     : '';
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  let latestNormalTurn = null;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i] && turns[i].kind !== 'compaction') {
+      latestNormalTurn = turns[i];
+      break;
+    }
+  }
+  const planTurn = latestNormalTurn || latestTurn;
   let latestPlanSig = '';
-  if (Array.isArray(latestTurn?.events)) {
-    for (let i = latestTurn.events.length - 1; i >= 0; i -= 1) {
-      const ev = latestTurn.events[i];
+  if (Array.isArray(planTurn?.events)) {
+    for (let i = planTurn.events.length - 1; i >= 0; i -= 1) {
+      const ev = planTurn.events[i];
       if (ev && ev.type === 'plan_update' && Array.isArray(ev.steps)) {
         const done = ev.steps.filter((s) => {
           const st = String(s?.status || '').toLowerCase();
@@ -3953,10 +4080,13 @@ function renderOverviewFloat(state) {
 
   const moreMenuOpen = state.openDropdown === 'threadMore';
   const hasTurns = turns.length > 0;
+  const isCompacting = Boolean(telemetry?.isCompacting || thread?.compacting);
 
   const sig = JSON.stringify({
     threadId: thread?.id || '',
     threadStatus: thread?.status || '',
+    threadCompacting: Boolean(thread?.compacting),
+    isCompacting,
     threadCwd: thread?.cwd || '',
     providerThreadId: thread?.providerThreadId || '',
     workspaceMode: thread?.workspaceMode || '',
@@ -4036,6 +4166,8 @@ function renderGlobalStatusBar(state) {
         ]
       : null,
     threadId: thread?.id || '',
+    threadCompacting: Boolean(thread?.compacting),
+    isCompacting: Boolean(telemetry?.isCompacting || thread?.compacting),
     branchLabel,
     runningThreadsCount,
     pendingApprovals: activeApprovals.length,
@@ -5491,6 +5623,11 @@ function bindGlobalEvents() {
         await executeForkThread(thread.id);
         break;
       }
+      case 'compact-current-thread': {
+        const thread = getActiveThread(state);
+        await executeCompactThread(thread?.id);
+        break;
+      }
       case 'toggle-show-archived':
         state.showArchived = !state.showArchived;
         store.notify(true);
@@ -6056,13 +6193,37 @@ function startSseStream() {
         const turns = curState.turnsByThread.get(payload.threadId);
         if (Array.isArray(turns) && payload.turnId) {
           const found = turns.find((t) => t.id === payload.turnId);
-          if (found) prevTurn = { status: found.status, startedAt: found.startedAt };
+          if (found) {
+            prevTurn = {
+              status: found.status,
+              startedAt: found.startedAt,
+              kind: found.kind,
+              compaction: found.compaction || null,
+            };
+          }
         }
         const th = curState.threads.find((t) => t.id === payload.threadId);
         prevThreadStatus = th?.status || '';
       }
 
       store.applySseEvent(eventName, payload);
+
+      if (eventName === 'turn_event' && payload?.event?.type === 'compaction_end') {
+        const state = store.getState();
+        if (payload.threadId === state.activeThreadId) {
+          const turns = state.turnsByThread.get(payload.threadId);
+          const matchTurn = Array.isArray(turns) && payload.turnId
+            ? turns.find((t) => t.id === payload.turnId)
+            : null;
+          if (!matchTurn || matchTurn.kind !== 'compaction') {
+            const failed = payload.event.status === 'failed';
+            showToast(
+              failed ? '自动压缩上下文失败' : '已自动压缩对话上下文',
+              failed ? 'error' : 'success',
+            );
+          }
+        }
+      }
 
       if (eventName === 'turn_updated') {
         handleTurnCompletionNotification(payload, prevTurn, prevThreadStatus);

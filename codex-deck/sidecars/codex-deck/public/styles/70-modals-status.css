@@ -491,6 +491,12 @@
   font-weight: 600;
 }
 
+.gsb-compacting {
+  color: color-mix(in srgb, var(--pri) 88%, var(--fg));
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .gsb-sep {
   width: 1px;
   height: 14px;
