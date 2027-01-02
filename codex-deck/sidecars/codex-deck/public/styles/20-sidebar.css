@@ -572,41 +572,20 @@
 }
 
 .thread-row-actions {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
+  display: none;
   align-items: center;
   gap: 1px;
   flex-shrink: 0;
-  padding-left: 14px;
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .thread-item:hover .thread-row-actions,
 .thread-item:focus-within .thread-row-actions {
-  opacity: 1;
-  pointer-events: auto;
-  background: linear-gradient(to left, color-mix(in srgb, var(--hover) 95%, var(--surface-sidebar)) 72%, transparent);
-}
-
-.thread-item.is-active:hover .thread-row-actions,
-.thread-item.is-active:focus-within .thread-row-actions {
-  background: linear-gradient(to left, color-mix(in srgb, var(--press) 95%, var(--surface-sidebar)) 72%, transparent);
+  display: flex;
 }
 
 @media (pointer: coarse) {
   .thread-row-actions {
-    position: static;
-    transform: none;
-    padding-left: 0;
-    opacity: 1;
-    pointer-events: auto;
-    background: none !important;
+    display: flex;
   }
 }
 
